@@ -2,3 +2,15 @@
 /bloodcord
 /rust/target/
 __pycache__/
+/bloodcord-ui
+/bloodcord-guard
+/bloodcord-login
+/login-window/target/
+/guard/target/
+/app/markdown.blood
+/app/emoji.blood
+/app/perms.blood
+/app/search.blood
+/app/highlight.blood
+/app/highlight_words.blood
+/app/emoji_search.blood

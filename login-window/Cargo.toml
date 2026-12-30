@@ -1,0 +1,13 @@
+[package]
+name = "bloodcord-login"
+version = "0.1.0"
+edition = "2021"
+
+# A window showing Discord's own login page. Kept apart from the guard, which stays small.
+[dependencies]
+tao = "0.34"
+wry = "0.53"
+
+[profile.release]
+lto = "thin"
+strip = true

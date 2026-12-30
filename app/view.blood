@@ -1,0 +1,463 @@
+// What the window looks like.
+namespace bloodcord
+
+const BG: u32 = 0x100c0d
+const RAIL: u32 = 0x080607
+const SIDE: u32 = 0x171012
+const RAISED: u32 = 0x23181b
+const BLOOD: u32 = 0xdc1f3a
+const TEXT: u32 = 0xe9e3e4
+const DIM: u32 = 0x9d8d90
+const LINK: u32 = 0xff7c83
+
+pub enum Msg {
+    Poll
+    Guild(u64)
+    Open(str)
+    Draft(str)
+    Send
+    Complete
+    Pick(str)
+    Switch
+    Close
+    Query(str)
+    Jump(u64, str)
+    Older
+    Newer
+}
+
+fn rgb(c: u32) -> ui.Color {
+    ui.Color.from_rgb(c, 1.0)
+}
+
+fn font(size: f32, face: u8) -> ui.Font {
+    ui.Font { size_pt: size, face: face, explicit_face: true }
+}
+
+fn ink(mut v: ui.View<Msg>, color: u32, size: f32, face: u8) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(rgb(color)), font: font(size, face) })
+}
+
+fn fill(mut v: ui.View<Msg>, bg: u32, pad: f32, radius: f32) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(rgb(bg)), pad: ui.Insets.all(pad), radius: radius, color: .Some(rgb(TEXT)) })
+}
+
+fn button_style(mut v: ui.View<Msg>, on: bool, radius: f32) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(rgb(if on { BLOOD } else { RAISED }))
+        hover_bg: .Some(rgb(if on { BLOOD } else { 0x3a2127 }))
+        color: .Some(rgb(TEXT))
+        pad: ui.Insets.xy(10.0, 7.0)
+        radius: radius
+        font: font(13.0, ui.FACE_MEDIUM)
+    })
+}
+
+struct Piece {
+    text: str
+    color: u32
+    size: f32
+    face: u8
+}
+
+fn piece(text: str, color: u32, face: u8) -> Piece {
+    Piece { text: text.clone(), color: color, size: 14.0, face: face }
+}
+
+fn name_of(s: State, id: u64, other: str) -> str {
+    match s.names.lookup(id) {
+        .Some(n) => n.clone()
+        .None => other.clone()
+    }
+}
+
+fn styled(text: str, st: Style, color: u32) -> Piece {
+    if st.spoiler is .Some(_) { return piece("▮▮▮▮", DIM, ui.FACE_REGULAR) }
+    let face = if st.code { ui.FACE_MONO } else if st.bold { ui.FACE_BOLD } else { ui.FACE_REGULAR }
+    let c = if st.code { 0xffb3ba } else if st.italic { 0xc9b8bc } else { color }
+    let shown = if st.strike { "~$text~" } else { text.clone() }
+    Piece { text: move shown, color: c, size: 14.0, face: face }
+}
+
+// Blood's text engine draws no colour fonts, so emoji use a one-colour face (see main.blood).
+pub const EMOJI_FACE: u8 = 16
+
+fn is_emoji(u: u32) -> bool {
+    u >= 0x1F000 || (u >= 0x2600 && u <= 0x27BF) || u == 0xFE0F || u == 0x200D || (u >= 0x2B00 && u <= 0x2BFF)
+}
+
+pub fn has_emoji(text: str) -> bool {
+    for c in text.chars() {
+        let u: u32 = c
+        if is_emoji(u) { return true }
+    }
+    false
+}
+
+// Cuts a piece where it changes between letters and emoji.
+fn push_runs(mut row: Vec<Piece>, p: Piece) {
+    let run = ""
+    let emoji = false
+    for c in p.text.chars() {
+        let u: u32 = c
+        let e = is_emoji(u)
+        if e != emoji && !run.is_empty() {
+            row.push(run_piece(move run, emoji, p))
+            run = ""
+        }
+        emoji = e
+        run.push_char(c)
+    }
+    if !run.is_empty() { row.push(run_piece(move run, emoji, p)) }
+}
+
+fn run_piece(move text: str, emoji: bool, p: Piece) -> Piece {
+    if !emoji { return Piece { text: move text, color: p.color, size: p.size, face: p.face } }
+    let color = if text.starts_with("🩸") { BLOOD } else { p.color }
+    Piece { text: move text, color: color, size: p.size, face: EMOJI_FACE }
+}
+
+fn inline_piece(s: State, part: Inline) -> Piece {
+    match part {
+        .Text(t, st) => styled(t, st, TEXT)
+        .Link(label, _, st) => styled(label, st, LINK)
+        .Unicode(t, st) => styled(t, st, TEXT)
+        .User(id) => piece("@${name_of(s, id, "user")}", LINK, ui.FACE_MEDIUM)
+        .Chan(id) => piece("#${name_of(s, id, "channel")}", LINK, ui.FACE_MEDIUM)
+        .Role(id) => piece("@${name_of(s, id, "role")}", LINK, ui.FACE_MEDIUM)
+        .Everyone(t) => piece(t, LINK, ui.FACE_MEDIUM)
+        .Emoji(n, _, _) => piece(":$n:", DIM, ui.FACE_REGULAR)
+        .Command(n) => piece("/$n", LINK, ui.FACE_MEDIUM)
+        .Nav(n) => piece(n, LINK, ui.FACE_MEDIUM)
+        .Timestamp(t, _) => piece("(time $t)", DIM, ui.FACE_REGULAR)
+        .ChannelLink(_, id, _, _) => piece("#${name_of(s, id, "channel")}", LINK, ui.FACE_MEDIUM)
+        .Game(_) => piece("(game)", DIM, ui.FACE_REGULAR)
+        .Covered(_, _) => piece("▮▮▮▮", DIM, ui.FACE_REGULAR)
+    }
+}
+
+fn draw_row(mut v: ui.View<Msg>, at: u64, row: Vec<Piece>) {
+    v.row_ix(at, ui.Box {}) { mut v =>
+        for i in 0..row.len() {
+            let st = ink(mut v, row[i].color, row[i].size, row[i].face)
+            v.row_ix(i, ui.Box { w: .Hug }) { mut v => v.text("t", row[i].text, st) }
+        }
+    }
+}
+
+// Break one line of pieces into rows no wider than `room`, at spaces.
+fn draw_wrapped(mut v: ui.View<Msg>, pieces: Vec<Piece>, room: f32) {
+    let row: Vec<Piece> = []
+    let used: f32 = 0.0
+    let rows: u64 = 0
+    for p in pieces {
+        let from: u64 = 0
+        let i: u64 = 0
+        while i < p.text.len() {
+            i += 1
+            if i < p.text.len() && p.text.byte(i - 1) != ' ' { continue }
+            let word = owned(p.text, from, i)
+            from = i
+            let w = v.measure_text(word, font(p.size, p.face))
+            if used + w > room && !row.is_empty() {
+                draw_row(mut v, rows, row)
+                rows += 1
+                row = []
+                used = 0.0
+            }
+            used += w
+            let n = row.len()
+            if n > 0 && row[n - 1].color == p.color && row[n - 1].face == p.face {
+                row[n - 1].text.push(word)
+            } else {
+                row.push(Piece { text: move word, color: p.color, size: p.size, face: p.face })
+            }
+        }
+    }
+    if !row.is_empty() { draw_row(mut v, rows, row) }
+}
+
+fn token_color(tok: u8) -> u32 {
+    if tok == 1 { 0xff5c74 } else if tok == 2 || tok == 3 { 0xffb86b } else if tok == 4 { 0xd7a8ff } else if tok == 5 || tok == 8 { 0x8fc7ff } else if tok == 9 { 0xa8e6a1 } else if tok == 10 { 0x7f7275 } else if tok == 12 { 0xa8e6a1 } else if tok == 13 { 0xff5c74 } else { TEXT }
+}
+
+fn draw_code(mut v: ui.View<Msg>, lang: str, code: str) {
+    let spans = tokenize(lang, code)
+    let box = fill(mut v, RAIL, 10.0, 8.0)
+    v.col("code", ui.Box { style: box }) { mut v =>
+        let row: Vec<Piece> = []
+        let rows: u64 = 0
+        let at: u64 = 0
+        let next: u64 = 0
+        while at < code.len() {
+            while next < spans.len() && spans[next].to <= at { next += 1 }
+            let inside = next < spans.len() && spans[next].from <= at
+            let end = if inside {
+                spans[next].to
+            } else if next < spans.len() {
+                spans[next].from
+            } else {
+                code.len()
+            }
+            let color = if inside { token_color(spans[next].tok) } else { TEXT }
+            let from = at
+            while at < end && code.byte(at) != '\n' { at += 1 }
+            if at > from { row.push(Piece { text: owned(code, from, at), color: color, size: 12.5, face: ui.FACE_MONO }) }
+            if at < end {
+                if row.is_empty() { row.push(Piece { text: " ", color: TEXT, size: 12.5, face: ui.FACE_MONO }) }
+                draw_row(mut v, rows, row)
+                rows += 1
+                row = []
+                at += 1
+            }
+        }
+        if !row.is_empty() { draw_row(mut v, rows, row) }
+    }
+}
+
+fn draw_block(s: State, mut v: ui.View<Msg>, block: Block, room: f32) {
+    match block {
+        .Code(lang, code, _, _) => draw_code(mut v, lang, code)
+        .Line(kind, quoted, parts) => {
+            let pieces: Vec<Piece> = []
+            if quoted { pieces.push(piece("▎ ", BLOOD, ui.FACE_BOLD)) }
+            match kind {
+                .Bullet(_) => pieces.push(piece("• ", DIM, ui.FACE_BOLD))
+                .Numbered(n, _) => pieces.push(piece("$n. ", DIM, ui.FACE_REGULAR))
+                _ => {}
+            }
+            for part in parts {
+                let p = inline_piece(s, part)
+                match kind {
+                    .Heading(level) => {
+                        p.size = if level == 1 { 21.0 } else if level == 2 { 18.0 } else { 16.0 }
+                        p.face = ui.FACE_BOLD
+                    }
+                    .Subtext => {
+                        p.size = 12.0
+                        p.color = DIM
+                    }
+                    _ => {}
+                }
+                pieces.push(move p)
+            }
+            if pieces.is_empty() { pieces.push(piece(" ", TEXT, ui.FACE_REGULAR)) }
+            let runs: Vec<Piece> = []
+            for p in pieces { push_runs(mut runs, p) }
+            draw_wrapped(mut v, runs, room)
+        }
+    }
+}
+
+fn initials(name: str) -> str {
+    let out = ""
+    let start = true
+    for c in name.chars() {
+        let u: u32 = c
+        if start && u != ' ' && out.len() < 6 { out.push_char(c) }
+        start = u == ' '
+    }
+    move out
+}
+
+/// The `:wor` being typed at the end of the draft, if there is one.
+pub fn typing_emoji(draft: str) -> Option<str> {
+    let i = draft.len()
+    while i > 0 {
+        let c = draft.byte(i - 1)
+        if c == ':' {
+            if draft.len() - i >= 2 && (i == 1 || draft.byte(i - 2) == ' ') { return .Some(owned(draft, i - 1, draft.len())) }
+            return .None
+        }
+        if c == ' ' { return .None }
+        i -= 1
+    }
+    .None
+}
+
+pub struct Suggestion {
+    emoji: str
+    name: str
+}
+
+/// The best six emoji for what's typed: RustCord's matching and ranking.
+pub fn suggestions(s: State) -> Vec<Suggestion> {
+    let out: Vec<Suggestion> = []
+    let .Some(typed) = typing_emoji(s.draft) else { return move out }
+    let .Some(search) = new_search(typed) else { return move out }
+    let scores: Vec<f64> = []
+    for item in s.table.list {
+        if !matches_standard(search, s.terms, s.table, item.e, item.n) { continue }
+        let points = score(search, item.n, .None)
+        let at: u64 = 0
+        while at < scores.len() && scores[at] >= points { at += 1 }
+        if at >= 6 { continue }
+        scores.insert(at, points) catch { _ => {} }
+        out.insert(at, Suggestion { emoji: item.e.clone(), name: item.n.clone() }) catch { _ => {} }
+        out.truncate(6)
+        scores.truncate(6)
+    }
+    move out
+}
+
+pub struct Hit {
+    guild: u64
+    channel: str
+    label: str
+}
+
+/// Channels matching the quick switcher's text, best first.
+pub fn found(s: State) -> Vec<Hit> {
+    let out: Vec<Hit> = []
+    let q = std.text.lower(s.query.trim())
+    for rank in 0..3u8 {
+        for g in 0..s.guilds.len() {
+            for c in s.guilds[g].channels {
+                if c.category || out.len() >= 8 { continue }
+                if switcher_score(c.name, s.guilds[g].name, q) == .Some(rank) {
+                    out.push(Hit { guild: g, channel: c.id.clone(), label: "# ${c.name}   in ${s.guilds[g].name}" })
+                }
+            }
+        }
+    }
+    move out
+}
+
+fn draw_rail(s: State, mut v: ui.View<Msg>) {
+    let rail = fill(mut v, RAIL, 12.0, 0.0)
+    v.scroll("rail", ui.Box { w: .Fixed(76.0), h: .Fill, gap: 10.0, style: rail }) { mut v =>
+        for i in 0..s.guilds.len() {
+            let st = button_style(mut v, i == s.guild, if i == s.guild { 16.0 } else { 26.0 })
+            v.row_ix(i, ui.Box { w: .Fixed(52.0), h: .Fixed(52.0), align: .Center, justify: .Center, style: st }) { mut v =>
+                v.on_click(Msg.Guild(i))
+                v.label(initials(s.guilds[i].name))
+            }
+        }
+    }
+}
+
+fn draw_side(s: State, mut v: ui.View<Msg>) {
+    let side = fill(mut v, SIDE, 10.0, 0.0)
+    let title = ink(mut v, TEXT, 15.0, ui.FACE_BOLD)
+    let cat = ink(mut v, DIM, 11.0, ui.FACE_SEMIBOLD)
+    let small = ink(mut v, DIM, 11.5, ui.FACE_REGULAR)
+    v.col("side", ui.Box { w: .Fixed(232.0), h: .Fill, gap: 4.0, style: side }) { mut v =>
+        if s.guild < s.guilds.len() {
+            v.text("guild", s.guilds[s.guild].name, title)
+            v.scroll("channels", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
+            for i in 0..s.guilds[s.guild].channels.len() {
+                let c = s.guilds[s.guild].channels[i]
+                if c.category {
+                    v.row_ix(i, ui.Box {}) { mut v => v.text("c", std.text.upper(c.name), cat) }
+                } else {
+                    let st = button_style(mut v, c.id == s.channel, 6.0)
+                    v.row_ix(i, ui.Box { style: st }) { mut v =>
+                        v.on_click(Msg.Open(c.id.clone()))
+                        v.label("# ${c.name}")
+                    }
+                }
+            }
+            }
+        } else {
+            v.space()
+        }
+        v.text("me", s.me, title)
+        v.text("status", s.status, small)
+        v.text("hint", "Ctrl+K switches channel", small)
+    }
+}
+
+fn draw_main(s: State, mut v: ui.View<Msg>) {
+    let room = v.width() - 76.0 - 232.0 - 48.0
+    let main = fill(mut v, BG, 0.0, 0.0)
+    let head = fill(mut v, BG, 14.0, 0.0)
+    let list = v.style(ui.Style { pad: ui.Insets.xy(20.0, 8.0), clip_children: true })
+    let foot = fill(mut v, BG, 14.0, 0.0)
+    let title = ink(mut v, TEXT, 15.0, ui.FACE_BOLD)
+    let who = ink(mut v, BLOOD, 14.0, ui.FACE_BOLD)
+    let when = ink(mut v, DIM, 11.0, ui.FACE_REGULAR)
+    v.col("main", ui.Box { h: .Fill, style: main }) { mut v =>
+        v.row("head", ui.Box { style: head }) { mut v =>
+            v.text("name", "# ${name_of(s, id_of(s.channel), "")}", title)
+        }
+        v.col("messages", ui.Box { h: .Fill, justify: .End, gap: 12.0, style: list }) { mut v =>
+            let shown: Vec<u64> = []
+            for i in 0..s.messages.len() {
+                if s.messages[i].channel_id == s.channel { shown.push(i) }
+            }
+            let end = shown.len() - std.num.min(s.back, shown.len())
+            let start = if end > 14 { end - 14 } else { 0 }
+            for k in start..end {
+                let at = shown[k]
+                v.col_ix(at, ui.Box { gap: 2.0 }) { mut v =>
+                    v.row("who", ui.Box { gap: 8.0, align: .End }) { mut v =>
+                        v.row("a", ui.Box { w: .Hug }) { mut v => v.text("t", s.messages[at].author, who) }
+                        v.row("b", ui.Box { w: .Hug }) { mut v => v.text("t", s.messages[at].time, when) }
+                    }
+                    for b in 0..s.messages[at].blocks.len() {
+                        v.col_ix(b, ui.Box {}) { mut v => draw_block(s, mut v, s.messages[at].blocks[b], room) }
+                    }
+                }
+            }
+        }
+        v.col("foot", ui.Box { gap: 6.0, style: foot }) { mut v =>
+            let picks = suggestions(s)
+            if !picks.is_empty() {
+                v.row("picks", ui.Box { gap: 6.0 }) { mut v =>
+                    for i in 0..picks.len() {
+                        let st = button_style(mut v, i == 0, 6.0)
+                        v.row_ix(i, ui.Box { w: .Hug, style: st }) { mut v =>
+                            v.on_click(Msg.Pick(picks[i].emoji.clone()))
+                            let glyph = ink(mut v, TEXT, 15.0, EMOJI_FACE)
+                            let name = ink(mut v, TEXT, 13.0, ui.FACE_MEDIUM)
+                            v.row("p", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                                v.row("e", ui.Box { w: .Hug }) { mut v => v.text("t", picks[i].emoji, glyph) }
+                                v.row("n", ui.Box { w: .Hug }) { mut v => v.text("t", ":${picks[i].name}:", name) }
+                            }
+                        }
+                    }
+                }
+            }
+            let typed_font: Option<ui.Font> = if has_emoji(s.draft) { .Some(font(14.0, EMOJI_FACE)) } else { .None }
+            v.field("composer", "Message", s.draft, ui.FieldSpec { h: .Fixed(40.0), font: typed_font }, { move text => Msg.Draft(move text) })
+            v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.Send)
+            v.on_key(ui.KeyIn.Tab, ui.Mods {}, Msg.Complete)
+            // The focused box would otherwise keep Ctrl+K to itself.
+            v.on_key(ui.KeyIn.Char { ch: 'k' }, ui.Mods { cmd: true }, Msg.Switch)
+        }
+    }
+}
+
+fn draw_switcher(s: State, mut v: ui.View<Msg>) {
+    let shade = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 0.6)), overlay: true })
+    let card = fill(mut v, SIDE, 16.0, 12.0)
+    v.col("switcher", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.all(80.0), style: shade }) { mut v =>
+        v.col("card", ui.Box { w: .Fixed(460.0), gap: 6.0, style: card }) { mut v =>
+            v.field("query", "Jump to a channel", s.query, ui.FieldSpec {}, { move text => Msg.Query(move text) })
+            v.on_key(ui.KeyIn.Escape, ui.Mods {}, Msg.Close)
+            let hits = found(s)
+            if !hits.is_empty() { v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.Jump(hits[0].guild, hits[0].channel.clone())) }
+            for i in 0..hits.len() {
+                let st = button_style(mut v, i == 0, 6.0)
+                v.row_ix(i, ui.Box { style: st }) { mut v =>
+                    v.on_click(Msg.Jump(hits[i].guild, hits[i].channel.clone()))
+                    v.label(hits[i].label)
+                }
+            }
+        }
+    }
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    v.key(ui.KeyIn.Char { ch: 'k' }, ui.Mods { cmd: true }, Msg.Switch)
+    v.key(ui.KeyIn.PageUp, ui.Mods {}, Msg.Older)
+    v.key(ui.KeyIn.PageDown, ui.Mods {}, Msg.Newer)
+    v.stack("app", ui.Box { h: .Fill }) { mut v =>
+        v.row("root", ui.Box { h: .Fill }) { mut v =>
+            draw_rail(s, mut v)
+            draw_side(s, mut v)
+            draw_main(s, mut v)
+        }
+        if s.switching { draw_switcher(s, mut v) }
+    }
+}

@@ -1,0 +1,125 @@
+// BloodCord's window. It holds no token and opens no connection: everything comes from, and goes to, the guard.
+namespace bloodcord
+
+fn composer() -> ui.Id {
+    ui.key("app").child("root").child("main").child("foot").child("composer")
+}
+
+pub fn on(inbox: std.sync.Channel<str>, mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Stdio } {
+    match msg {
+        .Poll => {
+            let empty = s.channel.is_empty()
+            while inbox.try_recv() is .Ok(line) { apply_line(mut s, line) }
+            if empty && !s.channel.is_empty() { cmds.focus(composer()) }
+            cmds.after(std.time.millis(60), Msg.Poll)
+        }
+        .Guild(i) => {
+            s.guild = i
+            first_channel(mut s)
+        }
+        .Open(id) => {
+            open_channel(mut s, id)
+            cmds.focus(composer())
+        }
+        .Draft(text) => s.draft = move text
+        .Send => {
+            let text = owned(s.draft, 0, s.draft.len())
+            if !text.trim().is_empty() {
+                ask("send", s.channel, text.trim())
+                s.draft = ""
+                s.back = 0
+            }
+        }
+        .Complete => {
+            let picks = suggestions(s)
+            if !picks.is_empty() { insert_emoji(mut s, picks[0].emoji) }
+        }
+        .Pick(emoji) => {
+            insert_emoji(mut s, emoji)
+            cmds.focus(composer())
+        }
+        .Switch => {
+            s.switching = !s.switching
+            s.query = ""
+            if s.switching { cmds.focus(ui.key("app").child("switcher").child("card").child("query")) }
+        }
+        .Close => {
+            s.switching = false
+            cmds.focus(composer())
+        }
+        .Query(text) => s.query = move text
+        .Jump(g, id) => {
+            s.switching = false
+            s.guild = g
+            open_channel(mut s, id)
+            cmds.focus(composer())
+        }
+        .Older => s.back += 5
+        .Newer => s.back = if s.back > 5 { s.back - 5 } else { 0 }
+    }
+}
+
+fn insert_emoji(mut s: State, emoji: str) {
+    let .Some(typed) = typing_emoji(s.draft) else { return }
+    let next = owned(s.draft, 0, s.draft.len() - typed.len())
+    next.push(emoji)
+    next.push(" ")
+    s.draft = move next
+}
+
+fn pump(out: std.sync.Sink<str>) needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.io.TooLong } {
+    let r = std.io.StdinLineReader.new(std.io.Options { max_line_bytes: 8_000_000 })
+    while r.next_line()? is .Some(line) {
+        match out.send(move line) {
+            .Ok(_) => {}
+            .Err(_) => break,
+        }
+    }
+}
+
+fn reader(move out: std.sync.Sink<str>) needs { std.sys.Stdio } {
+    pump(out) catch { _ => {} }
+    out.release()
+}
+
+fn window(inbox: std.sync.Channel<str>) -> u8 needs { ui.WindowHost, std.sys.Stdio } {
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    // Any font with plain emoji outlines will do; without one, emoji show as boxes.
+    // Named by PostScript name: a family name can be redirected to a colour font by the user's Fontconfig.
+    r.font(EMOJI_FACE, "SegoeUIEmoji")
+    let s = new_state()
+    let started = false
+    while r.next(
+        mut s,
+        { s, mut sh => sh.window(ui.app.MAIN, "BloodCord", 1180.0, 760.0) },
+        { id, s, mut v => draw(s, mut v) },
+        { mut s, move msg, mut cmds => on(inbox, mut s, move msg, mut cmds) },
+    ) {
+        if !started {
+            started = r.send(mut s, ui.app.MAIN, Msg.Poll, { mut s, move msg, mut cmds => on(inbox, mut s, move msg, mut cmds) })
+        }
+    }
+    if started { 0 } else { 2 }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.Host, std.sys.Threads.Live } {
+        let inbox = std.sync.Channel<str>.new(0)
+        match std.sys.Thread.spawn(inbox.sink(), std.sys.Thread.Options {}, reader) {
+            .Ok(worker) => {
+                let code = window(inbox)
+                // The guard answers this by closing our input, which ends the reader.
+                ask("quit", "", "")
+                std.sys.Thread.join(move worker)
+                inbox.release()
+                code
+            }
+            .Err(e) => {
+                e.arg.release()
+                inbox.release()
+                1
+            }
+        }
+    }
+}

@@ -1,8 +1,38 @@
 # BloodCord
 
+<p align="center"><img src="assets/logo.png" width="180" alt="BloodCord logo"></p>
+
 The CPU-heavy core of [RustCord](https://github.com/VRonGitHub/RustCord), a native Discord client, ported from Rust to [Blood](https://github.com/anomalyco/blood) to see how much faster it gets.
 
-**BloodCord is not a Discord client yet.** It has no login, network or window. It is eight pieces of logic and a benchmark. It is not affiliated with Discord or RustCord.
+**BloodCord is not a Discord client yet.** It has two parts: a [desktop app](#the-app) written in Blood with a small Rust guard, and a benchmark of eight pieces of logic. It is not affiliated with Discord or RustCord.
+
+## The app
+
+A chat window written in Blood, with everything sensitive kept in a separate Rust program.
+
+| Process | Written in | Does |
+|---|---|---|
+| `bloodcord-ui` | Blood | window, message formatting, code highlighting, permissions, emoji and channel search |
+| `bloodcord-guard` | Rust | holds the token, makes the encrypted connection, filters what goes each way |
+
+The guard starts the window and talks to it over pipes, one JSON object per line. The window never receives the token. The guard passes it only the fields it needs, and accepts from it only "open" or "send" for a channel it has already shown, up to 2,000 characters. Both run as your user, so this protects against bugs in the window leaking the token, not against a window that has been taken over completely.
+
+```sh
+tools/build-app.sh
+./bloodcord-guard          # offline demo with made-up servers; no account
+./bloodcord-guard --bot    # a real Discord bot account
+./bloodcord-guard --user   # a user account: against Discord's rules, see below
+```
+
+**Keys:** Enter sends, Tab takes the first emoji suggestion (type `:sk`), Ctrl+K switches channel, PageUp and PageDown move through messages.
+
+**Bot setup:** create an application at <https://discord.com/developers/applications>, turn on *Message Content Intent* under Bot, and invite it with View Channels, Send Messages and Read Message History. Put its token in `~/.config/bloodcord/token` and `chmod 600` that file.
+
+**User accounts:** Discord forbids unofficial clients and **can permanently ban the account**. Use a spare you can afford to lose. BloodCord does not pretend to be Discord's app, does not answer captchas and sends only what you type. The first `--user` run opens a window with Discord's own login page, so captchas, two-factor and QR login work there and BloodCord never sees the password. Once you are in, the page's token is saved to `~/.config/bloodcord/user-token` and the window closes. `--browser` logs in again. `--login` (email and password in the terminal) and `tools/save-token.sh` (paste a token) are fallbacks. The token gives full access to the account, so never paste it anywhere else.
+
+**Needs (Linux only):** Blood 0.0.28, Rust, Clang, [wgpu-native v29](https://github.com/gfx-rs/wgpu-native/releases) unpacked in `~/.local/wgpu-native`, and the development packages for Wayland, XCB, xkbcommon, FreeType, HarfBuzz, Fontconfig and WebKitGTK 4.1. Emoji need the Segoe UI Emoji font and show as boxes without it, because Blood's text engine draws no colour fonts.
+
+**Limits:** the one user login tried so far ended with Discord refusing the token (401), cause unknown; the bot login has never been run. Chinese, Japanese and other scripts missing from DejaVu Sans show as boxes. No threads, edits, deletions, reactions, images or voice; bots have no direct messages; most channel changes show after a restart; in very large servers new messages may only appear when you reopen the channel.
 
 ## Results
 
@@ -64,3 +94,5 @@ The rest of RustCord may follow: the gateway connection, the full data model and
 The emoji code comes from RustCord's vendored copy of epaint, which is MIT OR Apache-2.0 ([MIT text](LICENSE-MIT-epaint)).
 
 The emoji table (`rust/src/emoji_data.rs`) is generated from [emojibase](https://github.com/milesj/emojibase) ([MIT](LICENSE-MIT-emojibase)).
+
+The logo is the Discord mark recoloured. Discord and its mark are trademarks of Discord Inc.; BloodCord is not affiliated with or endorsed by Discord.

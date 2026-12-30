@@ -1,0 +1,242 @@
+// The window's state, and what the guard sends it (one JSON object per line).
+namespace bloodcord
+
+@derive(std.Json)
+pub struct Envelope {
+    t: str
+    d: std.json.Value
+}
+
+@derive(std.Json)
+pub struct Me {
+    id: str
+    username: str
+}
+
+@derive(std.Json)
+pub struct OverwriteIn {
+    id: str
+    kind: u64
+    allow: str
+    deny: str
+}
+
+@derive(std.Json)
+pub struct RoleIn {
+    id: str
+    name: str
+    permissions: str
+}
+
+@derive(std.Json)
+pub struct ChannelIn {
+    id: str
+    kind: u64
+    name: str
+    parent_id: str
+    permission_overwrites: Vec<OverwriteIn>
+}
+
+@derive(std.Json)
+pub struct GuildIn {
+    id: str
+    name: str
+    owner_id: str
+    my_roles: Vec<str>
+    roles: Vec<RoleIn>
+    channels: Vec<ChannelIn>
+}
+
+@derive(std.Json)
+pub struct NameIn {
+    id: str
+    name: str
+}
+
+@derive(std.Json)
+pub struct MessageIn {
+    id: str
+    channel_id: str
+    author: str
+    content: str
+    time: str
+    mentions: Vec<NameIn>
+}
+
+@derive(std.Json)
+pub struct HistoryIn {
+    channel_id: str
+    messages: Vec<MessageIn>
+}
+
+@derive(std.Json)
+pub struct Command {
+    op: str
+    channel_id: str
+    content: str
+}
+
+pub struct ChannelView {
+    id: str
+    name: str
+    category: bool
+}
+
+pub struct GuildView {
+    id: str
+    name: str
+    channels: Vec<ChannelView>
+}
+
+pub struct Message {
+    id: str
+    channel_id: str
+    author: str
+    time: str
+    blocks: Vec<Block>
+}
+
+pub struct State {
+    guilds: Vec<GuildView> = []
+    guild: u64 = 0
+    channel: str = ""
+    messages: Vec<Message> = []
+    names: Map<u64, str>
+    draft: str = ""
+    switching: bool = false
+    query: str = ""
+    status: str = "Waiting for the guard"
+    me: str = ""
+    me_id: u64 = 0
+    back: u64 = 0
+    table: EmojiTable
+    terms: Map<str, u64>
+}
+
+pub fn new_state() -> State {
+    State { names: Map.new(), table: EmojiTable { list: [], search: [] }, terms: Map.new() }
+}
+
+fn id_of(s: str) -> u64 {
+    std.num.parse_u64(s) ?? 0
+}
+
+/// Ask the guard for something. It checks every request before acting on it.
+pub fn ask(op: str, channel_id: str, content: str) needs { std.sys.Stdio } {
+    let line = std.json.encode(Command { op: op.clone(), channel_id: channel_id.clone(), content: content.clone() })
+    std.sys.Stdio.write_out("$line\n") catch { _ => {} }
+}
+
+// Only channels this account may view are listed (RustCord's permission rules).
+fn guild_view(s: State, g: GuildIn) -> GuildView {
+    let roles: Vec<GuildRole> = []
+    for r in g.roles { roles.push(GuildRole { id: id_of(r.id), permissions: r.permissions.clone() }) }
+    let mine: Vec<u64> = []
+    for r in g.my_roles { mine.push(id_of(r)) }
+    let channels: Vec<Channel> = []
+    let by_id: Map<u64, u64> = Map.new()
+    for c in g.channels {
+        let over: Vec<Overwrite> = []
+        for o in c.permission_overwrites {
+            over.push(Overwrite { id: id_of(o.id), kind: o.kind, allow: o.allow.clone(), deny: o.deny.clone() })
+        }
+        by_id.insert(id_of(c.id), channels.len())
+        channels.push(Channel { id: id_of(c.id), kind: c.kind, parent_id: id_of(c.parent_id), overwrites: move over })
+    }
+    let data = GuildData { id: id_of(g.id), owner_id: id_of(g.owner_id), me: s.me_id, my_roles: move mine, roles: move roles, channels: move channels }
+    let out: Vec<ChannelView> = []
+    for i in 0..g.channels.len() {
+        let c = g.channels[i]
+        if c.kind != 0 && c.kind != 4 && c.kind != 5 { continue }
+        if channel_perms(data, by_id, i) & VIEW_CHANNEL == 0 { continue }
+        out.push(ChannelView { id: c.id.clone(), name: c.name.clone(), category: c.kind == 4 })
+    }
+    GuildView { id: g.id.clone(), name: g.name.clone(), channels: move out }
+}
+
+fn message_of(m: MessageIn) -> Message {
+    Message { id: m.id.clone(), channel_id: m.channel_id.clone(), author: m.author.clone(), time: m.time.clone(), blocks: parse(m.content) }
+}
+
+fn add_message(mut s: State, m: MessageIn) {
+    for u in m.mentions { s.names.insert(id_of(u.id), u.name.clone()) }
+    s.messages.push(message_of(m))
+}
+
+pub fn open_channel(mut s: State, channel: str) needs { std.sys.Stdio } {
+    s.channel = channel.clone()
+    s.back = 0
+    s.draft = ""
+    ask("open", channel, "")
+}
+
+pub fn first_channel(mut s: State) needs { std.sys.Stdio } {
+    if s.guild >= s.guilds.len() { return }
+    for i in 0..s.guilds[s.guild].channels.len() {
+        if !s.guilds[s.guild].channels[i].category {
+            let id = s.guilds[s.guild].channels[i].id.clone()
+            open_channel(mut s, id)
+            return
+        }
+    }
+}
+
+fn take(mut s: State, e: Envelope) needs { std.sys.Stdio } fails { std.json.Bad } {
+    let text = e.d.encode()
+    if e.t == "EMOJI" {
+        s.table = std.json.decode<EmojiTable>(text)?
+        s.terms = Map.new()
+        for i in 0..s.table.search.len() {
+            s.terms.insert(emoji_key(s.table.search[i].e), i)
+        }
+    } else if e.t == "READY" {
+        let me = std.json.decode<Me>(text)?
+        s.me = me.username.clone()
+        s.me_id = id_of(me.id)
+        s.names.insert(s.me_id, me.username.clone())
+    } else if e.t == "GUILD" {
+        let g = std.json.decode<GuildIn>(text)?
+        for r in g.roles { s.names.insert(id_of(r.id), r.name.clone()) }
+        for c in g.channels { s.names.insert(id_of(c.id), c.name.clone()) }
+        let view = guild_view(s, g)
+        for i in 0..s.guilds.len() {
+            if s.guilds[i].id == view.id {
+                s.guilds[i] = move view
+                return
+            }
+        }
+        s.guilds.push(move view)
+        if s.channel.is_empty() {
+            s.guild = s.guilds.len() - 1
+            first_channel(mut s)
+        }
+    } else if e.t == "HISTORY" {
+        // Only the open channel is kept, so a busy account cannot fill the memory.
+        let h = std.json.decode<HistoryIn>(text)?
+        if h.channel_id != s.channel { return }
+        s.messages = []
+        for m in h.messages { add_message(mut s, m) }
+    } else if e.t == "MESSAGE" {
+        let m = std.json.decode<MessageIn>(text)?
+        if m.channel_id != s.channel { return }
+        for old in s.messages {
+            if old.id == m.id { return }
+        }
+        add_message(mut s, m)
+        if s.messages.len() > 200 {
+            let first = s.messages[0].id.clone()
+            s.messages.retain { m => m.id != first }
+        }
+    } else if e.t == "STATUS" {
+        s.status = e.d.as_str() ?? ""
+    }
+}
+
+/// One line from the guard. A line that does not decode is dropped.
+pub fn apply_line(mut s: State, line: str) needs { std.sys.Stdio } {
+    let done = try {
+        let e = std.json.decode<Envelope>(line)?
+        take(mut s, e)?
+    }
+    if done is .Err(_) { s.status = "Ignored a message that did not decode" }
+}
