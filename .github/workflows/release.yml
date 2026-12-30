@@ -33,6 +33,7 @@ jobs:
         run: |
           curl -fsSL -o /tmp/wgpu.zip "https://github.com/gfx-rs/wgpu-native/releases/download/$WGPU_VERSION/wgpu-linux-x86_64-release.zip"
           echo "$WGPU_SHA256  /tmp/wgpu.zip" | sha256sum -c -
+          mkdir -p "$HOME/.local/wgpu-native"
           unzip -q /tmp/wgpu.zip -d "$HOME/.local/wgpu-native"
       - name: Build
         run: BLOODCORD_RPATH='$ORIGIN' tools/build-app.sh
@@ -66,7 +67,7 @@ jobs:
         run: |
           Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD_VERSION/tools/install/install.ps1" -OutFile install.ps1
           ./install.ps1 -Version $env:BLOOD_VERSION
-          "$HOME\.blood\bin" | Out-File -Append $env:GITHUB_PATH
+          "$env:LOCALAPPDATA\Programs\Blood\bin" | Out-File -Append $env:GITHUB_PATH
       - name: Build the window (Blood)
         shell: pwsh
         run: |
