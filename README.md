@@ -6,6 +6,10 @@ The CPU-heavy core of [RustCord](https://github.com/VRonGitHub/RustCord), a nati
 
 **BloodCord is not a Discord client yet.** It has two parts: a [desktop app](#the-app) written in Blood with a small Rust guard, and a benchmark of eight pieces of logic. It is not affiliated with Discord or RustCord.
 
+## Download
+
+[Releases](https://github.com/Jecobe/BloodCord/releases) has builds for Linux and Windows (x86-64 with AVX2). Each zip or tarball has its own short README. The Windows build is compiled by CI and has never been tried by a person.
+
 ## The app
 
 A chat window written in Blood, with everything sensitive kept in a separate Rust program.
