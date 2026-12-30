@@ -1,0 +1,1024 @@
+// A Blood port of RustCord's apps/rustcord/src/markdown.rs (parser only).
+// Required Notice: Copyright (c) 2026 VRonGitHub (https://github.com/VRonGitHub/RustCord)
+// PolyForm Noncommercial License 1.0.0, see ../LICENSE.
+namespace bloodcord
+
+@derive(Copy)
+pub struct Style {
+    bold: bool
+    italic: bool
+    underline: bool
+    strike: bool
+    code: bool
+    spoiler: Option<u64>
+}
+
+pub enum Inline {
+    Text(str, Style)
+    Link(str, str, Style)
+    User(u64)
+    Chan(u64)
+    Role(u64)
+    Game(u64)
+    Emoji(str, u64, bool)
+    Unicode(str, Style)
+    Timestamp(i64, u32)
+    Everyone(str)
+    Command(str)
+    Nav(str)
+    ChannelLink(Option<u64>, u64, Option<u64>, str)
+    Covered(u64, Box<Inline>)
+}
+
+@derive(Copy, Eq)
+pub enum LineKind {
+    Normal
+    Heading(u8)
+    Bullet(u8)
+    Numbered(u32, u8)
+    Subtext
+}
+
+pub enum Block {
+    Line(LineKind, bool, Vec<Inline>)
+    Code(str, str, bool, Option<u64>)
+}
+
+struct Row {
+    quote: u64
+    is_code: bool
+    kind: LineKind
+    body: str
+    lang: str
+}
+
+struct Text {
+    chars: Vec<u32>
+    ends: Vec<u64>
+    code: Vec<bool>
+}
+
+struct Reader {
+    row: u64
+    spoilers: u64
+    out: Vec<Vec<Inline>>
+    code_in: Vec<Option<u64>>
+}
+
+const CODE_CHAR: u32 = 0xFFFC
+const NONE_CHAR: u32 = 0xFFFFFFFF
+const DEEPEST: u8 = 10
+
+pub fn parse(src: str) -> Vec<Block> {
+    let from: u64 = 0
+    let to = src.len()
+    if to > from && src.byte(from) == '\n' { from += 1 }
+    if to > from && src.byte(to - 1) == '\n' { to -= 1 }
+    if from == to { return [] }
+    let rows: Vec<Row> = []
+    let body: view str = src[from..to]
+    split_quotes(body, mut rows)
+    read_rows(move rows)
+}
+
+fn owned(s: str, from: u64, to: u64) -> str {
+    let out = ""
+    out.push(s[from..to])
+    move out
+}
+
+fn line_end(s: str, at: u64) -> u64 {
+    let i = at
+    while i < s.len() && s.byte(i) != '\n' { i += 1 }
+    i
+}
+
+fn has_at(s: str, at: u64, what: str) -> bool {
+    if at + what.len() > s.len() { return false }
+    for k in 0..what.len() {
+        if s.byte(at + k) != what.byte(k) { return false }
+    }
+    true
+}
+
+fn find_str(s: str, from: u64, what: str) -> Option<u64> {
+    let i = from
+    while i + what.len() <= s.len() {
+        if has_at(s, i, what) { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+fn spaces(s: str) -> u64 {
+    let i: u64 = 0
+    while i < s.len() && s.byte(i) == ' ' { i += 1 }
+    i
+}
+
+// Where the body of a "> quoted" line starts.
+fn quoted(line: str) -> Option<u64> {
+    let i = spaces(line)
+    if i >= line.len() || line.byte(i) != '>' { return .None }
+    let j = i + 1
+    if has_at(line, j, ">>") { return .None }
+    if j == line.len() { return .Some(j) }
+    if line.byte(j) == ' ' { .Some(j + 1) } else { .None }
+}
+
+fn long_quote(line: str) -> Option<u64> {
+    let i = spaces(line)
+    if !has_at(line, i, ">>>") { return .None }
+    let j = i + 3
+    if j < line.len() && line.byte(j) == ' ' { .Some(j + 1) } else { .None }
+}
+
+@derive(Copy)
+struct Fence {
+    start: u64
+    end: u64
+    lang_from: u64
+    lang_to: u64
+    code_from: u64
+    code_to: u64
+}
+
+fn lang_byte(b: u8) -> bool {
+    std.text.is_ascii_alnum(b) || b == '_' || b == '+' || b == '-' || b == '.' || b == '#'
+}
+
+fn fence(text: str) -> Option<Fence> {
+    let from: u64 = 0
+    loop {
+        let .Some(start) = find_str(text, from, "```") else { break .None }
+        let inside = start + 3
+        let .Some(close) = find_str(text, inside, "```") else { break .None }
+        let lang_to = inside
+        let code_from = inside
+        let nl = inside
+        while nl < close && text.byte(nl) != '\n' { nl += 1 }
+        if nl < close && nl > inside {
+            let word = true
+            for k in inside..nl {
+                if !lang_byte(text.byte(k)) { word = false }
+            }
+            let filled = false
+            for k in (nl + 1)..close {
+                if text.byte(k) != '\n' { filled = true }
+            }
+            if word && filled {
+                lang_to = nl
+                code_from = nl + 1
+            }
+        }
+        let code_to = close
+        while code_from < code_to && text.byte(code_from) == '\n' { code_from += 1 }
+        while code_to > code_from && text.byte(code_to - 1) == '\n' { code_to -= 1 }
+        if code_from < code_to {
+            break .Some(Fence { start, end: close + 3, lang_from: inside, lang_to, code_from, code_to })
+        }
+        from = inside
+    }
+}
+
+fn split_quotes(src: str, mut rows: Vec<Row>) {
+    let plain: u64 = 0
+    let at: u64 = 0
+    let quotes: u64 = 0
+    while at < src.len() {
+        let end = line_end(src, at)
+        let line: view str = src[at..end]
+        if long_quote(line) is .Some(off) {
+            add_plain(src[plain..at], mut rows)
+            quotes += 1
+            stretch(src[at + off..src.len()], quotes, mut rows)
+            return
+        }
+        if quoted(line) is .Some(_) {
+            add_plain(src[plain..at], mut rows)
+            let joined = ""
+            let first = true
+            while at < src.len() {
+                let e = line_end(src, at)
+                let one: view str = src[at..e]
+                let .Some(off) = quoted(one) else { break }
+                if !first { joined.push("\n") }
+                joined.push(one[off..one.len()])
+                first = false
+                at = if e + 1 < src.len() { e + 1 } else { src.len() }
+            }
+            quotes += 1
+            stretch(joined, quotes, mut rows)
+            plain = at
+            continue
+        }
+        // What's in a code block isn't a quote.
+        let e = end
+        while at <= src.len() {
+            let rest: view str = src[at..src.len()]
+            let .Some(f) = fence(rest) else { break }
+            if at + f.start >= e { break }
+            at += f.end
+            e = line_end(src, at)
+        }
+        at = e + 1
+    }
+    let from = if plain < src.len() { plain } else { src.len() }
+    add_plain(src[from..src.len()], mut rows)
+}
+
+fn add_plain(text: str, mut rows: Vec<Row>) {
+    if text.len() > 0 {
+        let to = if text.byte(text.len() - 1) == '\n' { text.len() - 1 } else { text.len() }
+        stretch(text[0..to], 0, mut rows)
+    }
+}
+
+fn stretch(text: str, quote: u64, mut rows: Vec<Row>) {
+    let at: u64 = 0
+    let after_code = false
+    while at <= text.len() {
+        let rest: view str = text[at..text.len()]
+        let .Some(f) = fence(rest) else { break }
+        let from: u64 = 0
+        let to = f.start
+        if after_code && from < to && rest.byte(from) == '\n' { from += 1 }
+        if to > from && rest.byte(to - 1) == '\n' { to -= 1 }
+        let blank = true
+        for k in from..to {
+            if rest.byte(k) != ' ' { blank = false }
+        }
+        if !blank { add_lines(rest[from..to], quote, mut rows) }
+        rows.push(Row { quote, is_code: true, kind: .Normal, body: owned(rest, f.code_from, f.code_to), lang: owned(rest, f.lang_from, f.lang_to) })
+        at += f.end
+        after_code = true
+    }
+    if after_code && at < text.len() && text.byte(at) == '\n' { at += 1 }
+    if !after_code || at < text.len() { add_lines(text[at..text.len()], quote, mut rows) }
+}
+
+fn line_kind(line: str) -> (LineKind, u64) {
+    if has_at(line, 0, "### ") { return (.Heading(3), 4) }
+    if has_at(line, 0, "## ") { return (.Heading(2), 3) }
+    if has_at(line, 0, "# ") { return (.Heading(1), 2) }
+    if has_at(line, 0, "-# ") { return (.Subtext, 3) }
+    let i = spaces(line)
+    let half = i / 2
+    let depth: u8 = if half < 2 { half.to_u8() } else { 2 }
+    if has_at(line, i, "- ") || has_at(line, i, "* ") { return (.Bullet(depth), i + 2) }
+    let j = i
+    while j < line.len() && std.text.is_ascii_digit(line.byte(j)) { j += 1 }
+    let digits = j - i
+    if digits >= 1 && digits <= 9 && has_at(line, j, ". ") {
+        let n: u32 = 0
+        for k in i..j {
+            n = n * 10 + (line.byte(k) - '0').to_u32()
+        }
+        return (.Numbered(n, depth), j + 2)
+    }
+    (.Normal, 0)
+}
+
+fn add_lines(text: str, quote: u64, mut rows: Vec<Row>) {
+    let used: [bool; 3] = [false, false, false]
+    let ordered: [bool; 3] = [false, false, false]
+    let number: [u32; 3] = [0, 0, 0]
+    let at: u64 = 0
+    loop {
+        let end = line_end(text, at)
+        let line: view str = text[at..end]
+        let (kind, off) = line_kind(line)
+        let out = kind
+        let item = false
+        let d: u64 = 0
+        let numbered = false
+        let start: u32 = 1
+        match kind {
+            .Bullet(depth) => {
+                item = true
+                d = depth.to_u64()
+            }
+            .Numbered(n, depth) => {
+                item = true
+                d = depth.to_u64()
+                numbered = true
+                start = n
+            }
+            _ => {
+                used = [false, false, false]
+            }
+        }
+        if item {
+            for k in (d + 1)..3 {
+                used[k] = false
+            }
+            if !used[d] {
+                used[d] = true
+                ordered[d] = numbered
+                number[d] = start
+            }
+            out = if ordered[d] { LineKind.Numbered(number[d], d.to_u8()) } else { LineKind.Bullet(d.to_u8()) }
+            number[d] += 1
+        }
+        rows.push(Row { quote, is_code: false, kind: out, body: owned(line, off, line.len()), lang: "" })
+        if end >= text.len() { break }
+        at = end + 1
+    }
+}
+
+fn read_rows(move rows: Vec<Row>) -> Vec<Block> {
+    let n = rows.len()
+    let chars: Vec<u32> = []
+    let starts: Vec<u64> = []
+    let code: Vec<bool> = []
+    for i in 0..n {
+        starts.push(chars.len())
+        code.push(rows[i].is_code)
+        if rows[i].is_code {
+            chars.push(CODE_CHAR)
+        } else {
+            for c in rows[i].body.chars() {
+                let u: u32 = c
+                chars.push(u)
+            }
+        }
+        chars.push('\n')
+    }
+    if chars.len() > 0 { chars.truncate(chars.len() - 1) }
+    let ends: Vec<u64> = Vec.filled(n, 0)
+    let quote_ends: u64 = 0
+    for k in 0..n {
+        let i = n - 1 - k
+        let last = if i + 1 < n { starts[i + 1] - 1 } else { chars.len() }
+        if i + 1 >= n || rows[i + 1].quote != rows[i].quote { quote_ends = last }
+        let normal = !rows[i].is_code && rows[i].kind == LineKind.Normal
+        ends[i] = if normal && rows[i].quote == 0 { chars.len() } else if normal { quote_ends } else { last }
+    }
+    let total = chars.len()
+    let text = Text { chars: move chars, ends: move ends, code: move code }
+    let r = Reader { row: 0, spoilers: 0, out: [], code_in: [] }
+    r.out.push([])
+    for i in 0..n {
+        r.code_in.push(.None)
+    }
+    read(mut r, text, 0, total, Style { bold: false, italic: false, underline: false, strike: false, code: false, spoiler: .None }, 0)
+
+    let blocks: Vec<Block> = []
+    for i in 0..n {
+        if i >= r.out.len() { break }
+        let quote = rows[i].quote != 0
+        if rows[i].is_code {
+            blocks.push(.Code(rows[i].lang.clone(), rows[i].body.clone(), quote, r.code_in[i]))
+        } else {
+            let inlines = std.mem.take(mut r.out[i])
+            let beside_code = (i + 1 < n && text.code[i + 1]) || (i > 0 && text.code[i - 1])
+            let marks_only = inlines.len() == 0 && rows[i].body.len() > 0 && (beside_code || i + 1 == n)
+            if !marks_only { blocks.push(.Line(rows[i].kind, quote, move inlines)) }
+        }
+    }
+    move blocks
+}
+
+fn put(mut r: Reader, move inline: Inline, st: Style) {
+    let plain = st.spoiler.is_none()
+    let wrapped = match move inline {
+        .Link(t, u, _) => Inline.Link(t, u, st),
+        .Text(t, s) => Inline.Text(t, s),
+        .Unicode(q, s) => Inline.Unicode(q, s),
+        other => if plain { other } else { Inline.Covered(st.spoiler ?? 0, Box.new(move other)) },
+    }
+    let last = r.out.len() - 1
+    r.out[last].push(move wrapped)
+}
+
+fn next_row(mut r: Reader) {
+    r.row += 1
+    r.out.push([])
+}
+
+fn put_text(mut r: Reader, text: str, st: Style) {
+    let at: u64 = 0
+    let first = true
+    loop {
+        let end = line_end(text, at)
+        if !first { next_row(mut r) }
+        if end > at { put(mut r, .Text(owned(text, at, end), st), st) }
+        first = false
+        if end >= text.len() { break }
+        at = end + 1
+    }
+}
+
+fn at_char(chars: Vec<u32>, n: u64, j: u64) -> u32 {
+    if j < n { chars[j] } else { NONE_CHAR }
+}
+
+fn starts_str(chars: Vec<u32>, n: u64, i: u64, what: str) -> bool {
+    if i + what.len() > n { return false }
+    for k in 0..what.len() {
+        if chars[i + k] != what.byte(k).to_u32() { return false }
+    }
+    true
+}
+
+fn starts_mark(chars: Vec<u32>, n: u64, i: u64, m: u32, len: u64) -> bool {
+    if i + len > n { return false }
+    chars[i] == m && (len == 1 || chars[i + 1] == m)
+}
+
+fn is_space(c: u32) -> bool {
+    if c == NONE_CHAR { return false }
+    if c < 128 { return c == ' ' || (c >= 9 && c <= 13) }
+    std.text.is_whitespace(std.text.Char(c))
+}
+
+fn is_alnum(c: u32) -> bool {
+    if c == NONE_CHAR { return false }
+    if c < 128 { return std.text.is_ascii_alnum(c.to_u8()) }
+    std.text.is_alphanumeric(std.text.Char(c))
+}
+
+fn is_ascii_alnum_char(c: u32) -> bool {
+    c < 128 && std.text.is_ascii_alnum(c.to_u8())
+}
+
+fn slice_text(chars: Vec<u32>, from: u64, to: u64) -> str {
+    let s = ""
+    let i = from
+    while i < to {
+        s.push_char(std.text.Char(chars[i]))
+        i += 1
+    }
+    move s
+}
+
+// kind: 0 bold, 1 underline, 2 strike, 3 spoiler, 4 italic, 5 italic underscore
+fn closing(chars: Vec<u32>, n: u64, i: u64, m: u32, len: u64, kind: u8) -> Option<u64> {
+    if kind == 3 {
+        let j = i + len + 1
+        while j < n {
+            if starts_mark(chars, n, j, m, len) { return .Some(j) }
+            j += 1
+        }
+        return .None
+    }
+    if kind <= 2 {
+        let not: u32 = if kind == 0 { '*' } else { '_' }
+        let j = i + len
+        while j < n {
+            if kind != 2 && chars[j] == '\\' {
+                j += 2
+                continue
+            }
+            if j > i + len && starts_mark(chars, n, j, m, len) && at_char(chars, n, j + len) != not { return .Some(j) }
+            j += 1
+        }
+        return .None
+    }
+    if kind == 4 {
+        let j = i + 1
+        if j >= n || is_space(chars[j]) { return .None }
+        while j < n {
+            let c = chars[j]
+            if c == '\\' {
+                j += 2
+            } else if c == '*' && at_char(chars, n, j + 1) == '*' {
+                j += 2
+            } else if c == '*' {
+                return if j > i + 1 { .Some(j) } else { .None }
+            } else if is_space(c) {
+                let next = j
+                while next < n && is_space(chars[next]) { next += 1 }
+                if at_char(chars, n, next) == '*' && at_char(chars, n, next + 1) != '*' {
+                    // Discord forgives a space or two before the closing one.
+                    let ok = next - j <= 2
+                    for k in j..next {
+                        if chars[k] != ' ' { ok = false }
+                    }
+                    return if ok { .Some(next) } else { .None }
+                }
+                j = next
+            } else {
+                j += 1
+            }
+        }
+        return .None
+    }
+    let j = i + 1
+    while j < n {
+        let c = chars[j]
+        if c == '\\' {
+            j += 2
+        } else if c == '_' && at_char(chars, n, j + 1) == '_' {
+            j += 2
+        } else if c == '_' {
+            return if j > i + 1 && !is_ascii_alnum_char(at_char(chars, n, j + 1)) { .Some(j) } else { .None }
+        } else {
+            j += 1
+        }
+    }
+    .None
+}
+
+// Rust's str::parse::<u64>: an optional '+', digits, no overflow.
+fn parse_id(s: str) -> Option<u64> {
+    let i: u64 = 0
+    if s.len() > 1 && s.byte(0) == '+' { i = 1 }
+    if i >= s.len() { return .None }
+    let n: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if !std.text.is_ascii_digit(b) { return .None }
+        let d = (b - '0').to_u64()
+        if n > (std.u64.MAX - d) / 10 { return .None }
+        n = n * 10 + d
+        i += 1
+    }
+    .Some(n)
+}
+
+fn parse_unix(s: str) -> Option<i64> {
+    let neg = s.len() > 1 && s.byte(0) == '-'
+    let digits: view str = s[if neg { 1u64 } else { 0u64 }..s.len()]
+    if neg && digits.len() > 0 && digits.byte(0) == '+' { return .None }
+    let .Some(n) = parse_id(digits) else { return .None }
+    if n > 9_223_372_036_854_775_807 { return .None }
+    .Some(if neg { -(n.to_i64()) } else { n.to_i64() })
+}
+
+fn nav_name(s: str) -> Option<str> {
+    match s {
+        "customize" => .Some("Channels & Roles"),
+        "browse" => .Some("Browse Channels"),
+        "guide" | "home" => .Some("Server Guide"),
+        "linked-roles" => .Some("Linked Roles"),
+        _ => .None,
+    }
+}
+
+fn has_space(s: str) -> bool {
+    for c in s.chars() {
+        let u: u32 = c
+        if is_space(u) { return true }
+    }
+    false
+}
+
+fn angle_inline(inner: str) -> Option<Inline> {
+    let len = inner.len()
+    if has_at(inner, 0, "/") {
+        let at = len
+        while at > 1 && inner.byte(at - 1) != ':' { at -= 1 }
+        if at <= 1 { return .None }
+        let .Some(_) = parse_id(inner[at..len]) else { return .None }
+        return .Some(.Command(owned(inner, 1, at - 1)))
+    }
+    if has_at(inner, 0, "id:") {
+        let .Some(page) = nav_name(inner[3..len]) else { return .None }
+        return .Some(.Nav(move page))
+    }
+    if has_at(inner, 0, "@&") {
+        let .Some(id) = parse_id(inner[2..len]) else { return .None }
+        return .Some(.Role(id))
+    }
+    if has_at(inner, 0, "@$") {
+        let .Some(id) = parse_id(inner[2..len]) else { return .None }
+        return .Some(.Game(id))
+    }
+    if has_at(inner, 0, "@") {
+        let from: u64 = if has_at(inner, 0, "@!") { 2 } else { 1 }
+        let .Some(id) = parse_id(inner[from..len]) else { return .None }
+        return .Some(.User(id))
+    }
+    if has_at(inner, 0, "#") {
+        let .Some(id) = parse_id(inner[1..len]) else { return .None }
+        return .Some(.Chan(id))
+    }
+    if has_at(inner, 0, "t:") {
+        let colon: u64 = 2
+        while colon < len && inner.byte(colon) != ':' { colon += 1 }
+        let style: u32 = 'f'
+        if colon + 1 < len {
+            for c in inner[colon + 1..len].chars() {
+                let u: u32 = c
+                style = u
+                break
+            }
+        }
+        let .Some(unix) = parse_unix(inner[2..colon]) else { return .None }
+        return .Some(.Timestamp(unix, style))
+    }
+    if has_at(inner, 0, ":") || has_at(inner, 0, "a:") {
+        let animated = has_at(inner, 0, "a:")
+        let from: u64 = 0
+        while has_at(inner, from, "a:") { from += 2 }
+        while has_at(inner, from, ":") { from += 1 }
+        let colon = from
+        while colon < len && inner.byte(colon) != ':' { colon += 1 }
+        if colon >= len { return .None }
+        let .Some(id) = parse_id(inner[colon + 1..len]) else { return .None }
+        return .Some(.Emoji(owned(inner, from, colon), id, animated))
+    }
+    if (has_at(inner, 0, "http://") || has_at(inner, 0, "https://")) && !has_space(inner) {
+        let style = Style { bold: false, italic: false, underline: false, strike: false, code: false, spoiler: .None }
+        return .Some(.Link(inner.clone(), inner.clone(), style))
+    }
+    .None
+}
+
+fn parse_angle(chars: Vec<u32>, n: u64, i: u64) -> Option<(Inline, u64)> {
+    let k = i
+    let limit = if i + 120 < n { i + 120 } else { n }
+    while k < limit && chars[k] != '>' && chars[k] != '\n' { k += 1 }
+    if k >= limit || chars[k] != '>' { return .None }
+    let inner = slice_text(chars, i + 1, k)
+    let .Some(inline) = angle_inline(inner) else { return .None }
+    .Some((move inline, k - i + 1))
+}
+
+fn blank(chars: Vec<u32>, n: u64, from: u64) -> u64 {
+    let j = if from < n { from } else { n }
+    let count: u64 = 0
+    while j + count < n && is_space(chars[j + count]) { count += 1 }
+    from + count
+}
+
+struct Masked {
+    text: str
+    url: str
+    len: u64
+}
+
+fn parse_masked(chars: Vec<u32>, n: u64, start: u64) -> Option<Masked> {
+    let open: i64 = 0
+    let close = start
+    let limit = if start + 1000 < n { start + 1000 } else { n }
+    let found = false
+    while close < limit {
+        let c = chars[close]
+        if c == '[' {
+            open += 1
+        } else if c == ']' {
+            open -= 1
+        }
+        if open == 0 || c == '\n' {
+            found = true
+            break
+        }
+        close += 1
+    }
+    if !found { return .None }
+    if chars[close] != ']' || at_char(chars, n, close + 1) != '(' { return .None }
+    let i = blank(chars, n, close + 2)
+    let angled = at_char(chars, n, i) == '<'
+    if angled { i += 1 }
+    let from = i
+    let inner: u64 = 0
+    while i < n {
+        let c = chars[i]
+        if c == '>' && angled { break }
+        if c == ')' && inner == 0 && !angled { break }
+        if c == '(' {
+            inner += 1
+        } else if c == ')' && inner > 0 {
+            inner -= 1
+        } else if is_space(c) {
+            break
+        }
+        i += 1
+    }
+    let url = slice_text(chars, from, i)
+    if angled {
+        if at_char(chars, n, i) != '>' { return .None }
+        i += 1
+    }
+    let after = blank(chars, n, i)
+    let q = at_char(chars, n, after)
+    if after > i && (q == '"' || q == '\'') {
+        let k = after + 1
+        while k < n && chars[k] != q { k += 1 }
+        if k >= n { return .None }
+        i = k + 1
+    }
+    i = blank(chars, n, i)
+    if at_char(chars, n, i) != ')' || !(has_at(url, 0, "https://") || has_at(url, 0, "http://")) { return .None }
+    .Some(Masked { text: slice_text(chars, start + 1, close), url: move url, len: i + 1 - start })
+}
+
+struct Ticks {
+    code: str
+    len: u64
+}
+
+fn run_of_ticks(chars: Vec<u32>, n: u64, i: u64) -> u64 {
+    let k = i
+    while k < n && chars[k] == '`' { k += 1 }
+    if k > i { k - i } else { 0 }
+}
+
+fn inline_code(chars: Vec<u32>, n: u64, start: u64) -> Option<Ticks> {
+    let most = run_of_ticks(chars, n, start)
+    let best: u64 = 0
+    let end: u64 = 0
+    let i = start + most
+    while i < n && (best == 0 || best < most) {
+        let r = run_of_ticks(chars, n, i)
+        if r >= 1 && r <= most && (best == 0 || r > best) {
+            best = r
+            end = i
+        }
+        i += if r > 1 { r } else { 1 }
+    }
+    if best == 0 { return .None }
+    let from = start + best
+    let to = end
+    let j = from
+    while j < to && chars[j] == ' ' { j += 1 }
+    if j < to && chars[j] == '`' && chars[from] == ' ' { from += 1 }
+    let e = to
+    while e > from && chars[e - 1] == ' ' { e -= 1 }
+    if e > from && chars[e - 1] == '`' && chars[to - 1] == ' ' { to -= 1 }
+    .Some(Ticks { code: slice_text(chars, from, to), len: end + best - start })
+}
+
+fn trim_range(s: str) -> str {
+    let chars: Vec<u32> = []
+    for c in s.chars() {
+        let u: u32 = c
+        chars.push(u)
+    }
+    let from: u64 = 0
+    let to = chars.len()
+    while from < to && is_space(chars[from]) { from += 1 }
+    while to > from && is_space(chars[to - 1]) { to -= 1 }
+    slice_text(chars, from, to)
+}
+
+fn masked_link(mut r: Reader, move url: str, raw: str, st: Style) {
+    let style = st
+    let label = trim_range(raw)
+    for m in 0..4u64 {
+        let mark: str = if m == 0 { "**" } else if m == 1 { "__" } else if m == 2 { "*" } else { "_" }
+        if label.len() > 2 * mark.len() && has_at(label, 0, mark) && has_at(label, label.len() - mark.len(), mark) {
+            label = owned(label, mark.len(), label.len() - mark.len())
+            if m == 0 {
+                style.bold = true
+            } else if m == 1 {
+                style.underline = true
+            } else {
+                style.italic = true
+            }
+        }
+    }
+    put(mut r, .Link(move label, move url, style), style)
+}
+
+struct Found {
+    guild: Option<u64>
+    channel: u64
+    message: Option<u64>
+}
+
+fn snowflake(s: str) -> Option<u64> {
+    if s.len() == 0 || s.len() > 20 { return .None }
+    for k in 0..s.len() {
+        if !std.text.is_ascii_digit(s.byte(k)) { return .None }
+    }
+    parse_id(s)
+}
+
+fn channel_link(url: str) -> Option<Found> {
+    if !has_at(url, 0, "https://") { return .None }
+    let slash: u64 = 8
+    while slash < url.len() && url.byte(slash) != '/' { slash += 1 }
+    if slash >= url.len() { return .None }
+    let from: u64 = 8
+    if has_at(url, 8, "canary.") {
+        from = 15
+    } else if has_at(url, 8, "ptb.") {
+        from = 12
+    }
+    let host: view str = url[from..slash]
+    if host != "discord.com" && host != "discordapp.com" { return .None }
+    if !has_at(url, slash + 1, "channels/") { return .None }
+    let rest: view str = url[slash + 10..url.len()]
+    let q: u64 = 0
+    while q < rest.len() && rest.byte(q) != '?' { q += 1 }
+    if q < rest.len() {
+        for c in rest[q + 1..rest.len()].chars() {
+            let u: u32 = c
+            if !(is_alnum(u) || u == '_' || u == '%' || u == '=' || u == '&' || u == '+' || u == '-') { return .None }
+        }
+    }
+    let path = owned(rest, 0, q)
+    let parts = path.split("/")
+    if parts.len() < 2 || parts.len() > 3 { return .None }
+    let guild: Option<u64> = .None
+    if parts[0] != "@me" {
+        let .Some(g) = snowflake(parts[0]) else { return .None }
+        guild = .Some(g)
+    }
+    let .Some(channel) = snowflake(parts[1]) else { return .None }
+    let message: Option<u64> = .None
+    if parts.len() == 3 {
+        let .Some(m) = snowflake(parts[2]) else { return .None }
+        message = .Some(m)
+    }
+    .Some(Found { guild, channel, message })
+}
+
+fn flush(mut r: Reader, mut buf: str, st: Style) {
+    if buf.len() > 0 {
+        let done = std.mem.take(mut buf)
+        put(mut r, .Text(move done, st), st)
+    }
+}
+
+// Where what opens at `i` may reach, of the characters before `to`.
+fn reach(r: Reader, text: Text, i: u64, to: u64) -> u64 {
+    let end = if r.row < text.ends.len() { text.ends[r.row] } else { to }
+    let lo = if to < end { to } else { end }
+    if lo > i { lo } else { i }
+}
+
+fn read(mut r: Reader, text: Text, from: u64, to: u64, st: Style, depth: u8) {
+    let buf = ""
+    let i = from
+    while i < to {
+        let c = text.chars[i]
+        if c == '\n' {
+            flush(mut r, mut buf, st)
+            next_row(mut r)
+            i += 1
+            continue
+        }
+        if c == CODE_CHAR && text.code[r.row] {
+            r.code_in[r.row] = st.spoiler
+            i += 1
+            continue
+        }
+        if c == '¯' && starts_shrug(text.chars, to, i) {
+            buf.push("¯\\_(ツ)_/¯")
+            i += 9
+            continue
+        }
+        if c == '\\' && i + 1 < to {
+            let next = text.chars[i + 1]
+            if !is_ascii_alnum_char(next) && !is_space(next) {
+                i += 1
+                // An escaped emoji stays its picture.
+                if emoji_len(text.chars, to, i).is_none() {
+                    buf.push_char(std.text.Char(next))
+                    i += 1
+                }
+                continue
+            }
+        }
+        if c == '`' {
+            let n = reach(r, text, i, to)
+            if inline_code(text.chars, n, i) is .Some(t) {
+                flush(mut r, mut buf, st)
+                let s = st
+                s.code = true
+                put_text(mut r, t.code, s)
+                i += t.len
+                continue
+            }
+        }
+        if c == '<' {
+            if parse_angle(text.chars, to, i) is .Some(found) {
+                flush(mut r, mut buf, st)
+                let len = found.1
+                let inline = match found.0 {
+                    .Command(name) => Inline.Command(name.clone()),
+                    .Nav(page) => Inline.Nav(page.clone()),
+                    .Role(id) => Inline.Role(id),
+                    .Game(id) => Inline.Game(id),
+                    .User(id) => Inline.User(id),
+                    .Chan(id) => Inline.Chan(id),
+                    .Timestamp(u, s) => Inline.Timestamp(u, s),
+                    .Emoji(name, id, a) => Inline.Emoji(name.clone(), id, a),
+                    .Link(t, u, s) => Inline.Link(t.clone(), u.clone(), s),
+                    _ => Inline.Everyone(""),
+                }
+                put(mut r, move inline, st)
+                i += len
+                continue
+            }
+        }
+        if c == '[' {
+            let n = reach(r, text, i, to)
+            if parse_masked(text.chars, n, i) is .Some(m) {
+                flush(mut r, mut buf, st)
+                masked_link(mut r, m.url.clone(), m.text, st)
+                // Its address may stand on a line of its own.
+                for k in i..i + m.len {
+                    if text.chars[k] == '\n' { next_row(mut r) }
+                }
+                i += m.len
+                continue
+            }
+        }
+        if c == 'h' && (starts_str(text.chars, to, i, "https://") || starts_str(text.chars, to, i, "http://")) && (i == from || !is_alnum(text.chars[i - 1])) {
+            let j = i
+            while j < to && !is_space(text.chars[j]) && text.chars[j] != '<' && text.chars[j] != '>' { j += 1 }
+            let opened: u64 = 0
+            let closed: u64 = 0
+            for k in i..j {
+                if text.chars[k] == '(' { opened += 1 }
+                if text.chars[k] == ')' { closed += 1 }
+            }
+            while j > i {
+                let last = text.chars[j - 1]
+                let strip = last == '.' || last == ',' || last == '!' || last == '?' || last == ':' || last == ';' || last == '\'' || last == '"' || last == ']' || last == '*' || last == '~' || last == '|' || (last == ')' && opened < closed)
+                if !strip { break }
+                if last == ')' { closed -= 1 }
+                j -= 1
+            }
+            flush(mut r, mut buf, st)
+            let url = slice_text(text.chars, i, j)
+            if channel_link(url) is .Some(f) {
+                put(mut r, .ChannelLink(f.guild, f.channel, f.message, move url), st)
+            } else {
+                put(mut r, .Link(url.clone(), url.clone(), st), st)
+            }
+            i = j
+            continue
+        }
+        if c == '@' {
+            if starts_str(text.chars, to, i, "@everyone") {
+                flush(mut r, mut buf, st)
+                put(mut r, .Everyone("@everyone"), st)
+                i += 9
+                continue
+            }
+            if starts_str(text.chars, to, i, "@here") {
+                flush(mut r, mut buf, st)
+                put(mut r, .Everyone("@here"), st)
+                i += 5
+                continue
+            }
+        }
+        if emoji_len(text.chars, to, i) is .Some(len) {
+            flush(mut r, mut buf, st)
+            put(mut r, .Unicode(slice_text(text.chars, i, i + len), st), st)
+            i += len
+            continue
+        }
+        if depth < DEEPEST && (c == '*' || c == '_' || c == '~' || c == '|') {
+            let n = reach(r, text, i, to)
+            let best_end: u64 = 0
+            let best_len: u64 = 0
+            let best_kind: u8 = 0
+            // The longest match wins, and of two as long the later one.
+            for m in 0..6u64 {
+                let mc: u32 = if m == 0 || m == 5 { '_' } else if m == 1 || m == 4 { '*' } else if m == 2 { '~' } else { '|' }
+                let ml: u64 = if m < 4 { 2 } else { 1 }
+                let kind: u8 = if m == 0 { 1 } else if m == 1 { 0 } else { m.to_u8() }
+                if starts_mark(text.chars, to, i, mc, ml) {
+                    if closing(text.chars, n, i, mc, ml, kind) is .Some(end) {
+                        if best_len == 0 || end + ml >= best_end + best_len {
+                            best_end = end
+                            best_len = ml
+                            best_kind = kind
+                        }
+                    }
+                }
+            }
+            if best_len > 0 {
+                flush(mut r, mut buf, st)
+                let inner = st
+                if best_kind == 0 {
+                    inner.bold = true
+                } else if best_kind == 1 {
+                    inner.underline = true
+                } else if best_kind == 2 {
+                    inner.strike = true
+                } else if best_kind == 3 {
+                    if inner.spoiler.is_none() {
+                        inner.spoiler = .Some(r.spoilers)
+                        r.spoilers += 1
+                    }
+                } else {
+                    inner.italic = true
+                }
+                read(mut r, text, i + best_len, best_end, inner, depth + 1)
+                i = best_end + best_len
+                continue
+            }
+        }
+        buf.push_char(std.text.Char(c))
+        i += 1
+    }
+    flush(mut r, mut buf, st)
+}
+
+fn starts_shrug(chars: Vec<u32>, n: u64, i: u64) -> bool {
+    let k = i
+    for c in "¯\\_(ツ)_/¯".chars() {
+        let u: u32 = c
+        if at_char(chars, n, k) != u { return false }
+        k += 1
+    }
+    true
+}

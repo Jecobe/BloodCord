@@ -1,0 +1,23 @@
+// A few of RustCord's own parser tests; `python3 bench.py` compares the two parsers on 120,000 messages.
+namespace bloodcord
+
+test "a style may run over several lines" {
+    assert dump(parse("**one\ntwo** three")) == "\x1eLn 0\x1fT<b>one\x1f\x1eLn 0\x1fT<b>two\x1fT<> three\x1f"
+}
+
+test "lone asterisks and snake case stay text" {
+    assert dump(parse("2*3 = 6 my_var_name")) == "\x1eLn 0\x1fT<>2*3 = 6 my_var_name\x1f"
+}
+
+test "mentions and custom emoji" {
+    assert dump(parse("<@123><:wave:456>")) == "\x1eLn 0\x1fU123\x1fEwave 456 0\x1f"
+}
+
+test "a code block" {
+    assert dump(parse("```rust\nfn x() {}\n```")) == "\x1eC 0 - rust\x1ffn x() {}"
+}
+
+test "fuzzy matching keeps letter order" {
+    assert fuzzy("gnl", "general")
+    assert !fuzzy("lg", "general")
+}

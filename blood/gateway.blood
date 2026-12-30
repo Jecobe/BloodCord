@@ -1,0 +1,45 @@
+// The fields of a gateway MESSAGE_CREATE that the benchmark decodes (the Rust side decodes the same ones).
+namespace bloodcord
+
+@derive(std.Json)
+pub struct User {
+    id: str
+    username: str
+    global_name: Option<str>
+    avatar: Option<str>
+    bot: bool
+}
+
+@derive(std.Json)
+pub struct Attachment {
+    id: str
+    filename: str
+    url: str
+    size: u64
+    width: Option<u32>
+    height: Option<u32>
+}
+
+@derive(std.Json)
+pub struct Message {
+    id: str
+    channel_id: str
+    guild_id: Option<str>
+    author: User
+    content: str
+    timestamp: str
+    edited_timestamp: Option<str>
+    tts: bool
+    pinned: bool
+    mention_everyone: bool
+    mentions: Vec<User>
+    mention_roles: Vec<str>
+    attachments: Vec<Attachment>
+}
+
+@derive(std.Json)
+pub struct Dispatch {
+    op: u8
+    s: u64
+    d: Message
+}

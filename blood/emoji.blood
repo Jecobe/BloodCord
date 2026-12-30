@@ -1,0 +1,67 @@
+// emoji_len and its tables, ported from RustCord's vendored epaint (egui, MIT OR Apache-2.0).
+namespace bloodcord
+
+const BMP_PRESENTATION: [u32; 60] = [
+    0x231A, 0x231B, 0x23E9, 0x23EA, 0x23EB, 0x23EC, 0x23F0, 0x23F3, 0x25FD, 0x25FE, 0x2614, 0x2615,
+    0x2648, 0x2649, 0x264A, 0x264B, 0x264C, 0x264D, 0x264E, 0x264F, 0x2650, 0x2651, 0x2652, 0x2653,
+    0x267F, 0x2693, 0x26A1, 0x26AA, 0x26AB, 0x26BD, 0x26BE, 0x26C4, 0x26C5, 0x26CE, 0x26D4, 0x26EA,
+    0x26F2, 0x26F3, 0x26F5, 0x26FA, 0x26FD, 0x2705, 0x270A, 0x270B, 0x2728, 0x274C, 0x274E, 0x2753,
+    0x2754, 0x2755, 0x2757, 0x2795, 0x2796, 0x2797, 0x27B0, 0x27BF, 0x2B1B, 0x2B1C, 0x2B50, 0x2B55,
+]
+
+fn is_regional(c: u32) -> bool {
+    c >= 0x1F1E6 && c <= 0x1F1FF
+}
+
+fn is_pictograph(c: u32) -> bool {
+    // Nearly every letter: no need to look it up.
+    if c < 0x231A { return false }
+    if c == 0x1F004 || c == 0x1F0CF || c == 0x1F18E || (c >= 0x1F191 && c <= 0x1F19A) || c == 0x1F201 || c == 0x1F21A || c == 0x1F22F || (c >= 0x1F232 && c <= 0x1F23A) || c == 0x1F250 || c == 0x1F251 || (c >= 0x1F300 && c <= 0x1F64F) || (c >= 0x1F680 && c <= 0x1F6FF) || (c >= 0x1F7E0 && c <= 0x1F7F0) || (c >= 0x1F900 && c <= 0x1F9FF) || (c >= 0x1FA70 && c <= 0x1FAFF) {
+        return true
+    }
+    for p in BMP_PRESENTATION {
+        if p == c { return true }
+    }
+    false
+}
+
+fn is_text_default(c: u32) -> bool {
+    c == 0x00A9 || c == 0x00AE || c == 0x203C || c == 0x2049 || c == 0x2122 || c == 0x2139 || (c >= 0x2194 && c <= 0x2199) || c == 0x21A9 || c == 0x21AA || (c >= 0x231A && c <= 0x23FF) || c == 0x24C2 || (c >= 0x25AA && c <= 0x25FE) || (c >= 0x2600 && c <= 0x27BF) || c == 0x2934 || c == 0x2935 || (c >= 0x2B05 && c <= 0x2B55) || c == 0x3030 || c == 0x303D || c == 0x3297 || c == 0x3299 || (c >= 0x1F170 && c <= 0x1F17F) || (c >= 0x1F321 && c <= 0x1F3FF)
+}
+
+fn is_skin_tone(c: u32) -> bool {
+    c >= 0x1F3FB && c <= 0x1F3FF
+}
+
+fn joins(c: u32) -> bool {
+    c == 0xFE0F || c == 0x20E3 || is_skin_tone(c) || (c >= 0xE0020 && c <= 0xE007F)
+}
+
+/// Length in chars of the emoji sequence starting at `i`, among the first `n`.
+pub fn emoji_len(chars: Vec<u32>, n: u64, i: u64) -> Option<u64> {
+    if i >= n { return .None }
+    let c = chars[i]
+    if (c >= '0' && c <= '9') || c == '#' || c == '*' {
+        let j = i + 1
+        if j < n && chars[j] == 0xFE0F { j += 1 }
+        return if j < n && chars[j] == 0x20E3 { .Some(j + 1 - i) } else { .None }
+    }
+    if c < 0x80 { return .None }
+    if is_regional(c) {
+        return if i + 1 < n && is_regional(chars[i + 1]) { .Some(2) } else { .None }
+    }
+    let toned = (c == 0x261D || c == 0x26F9 || c == 0x270C || c == 0x270D) && i + 1 < n && is_skin_tone(chars[i + 1])
+    if !(is_pictograph(c) || toned || (is_text_default(c) && i + 1 < n && chars[i + 1] == 0xFE0F)) { return .None }
+    let j = i + 1
+    while j < n {
+        let d = chars[j]
+        if joins(d) {
+            j += 1
+        } else if d == 0x200D && j + 1 < n && (is_pictograph(chars[j + 1]) || is_text_default(chars[j + 1])) {
+            j += 2
+        } else {
+            break
+        }
+    }
+    .Some(j - i)
+}

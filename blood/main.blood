@@ -1,0 +1,237 @@
+// The benchmark runner: `bloodcord WORKLOAD ROUNDS DATA_DIR`.
+namespace bloodcord
+
+@derive(std.Json)
+pub struct Label {
+    label: str
+    sub: str
+}
+
+@derive(std.Json)
+pub struct SearchData {
+    labels: Vec<Label>
+    queries: Vec<str>
+}
+
+fn mix(h: u64, x: u64) -> u64 {
+    (h ^ x).wrapping_mul(0x100000001b3)
+}
+
+fn mix_str(h: u64, s: str) -> u64 {
+    let out = h
+    for i in 0..s.len() {
+        out = mix(out, s.byte(i).to_u64())
+    }
+    out
+}
+
+fn flags(s: Style) -> str {
+    let out = ""
+    if s.bold { out.push("b") }
+    if s.italic { out.push("i") }
+    if s.underline { out.push("u") }
+    if s.strike { out.push("s") }
+    if s.code { out.push("c") }
+    if s.spoiler is .Some(n) { out.push("|$n") }
+    move out
+}
+
+fn opt(x: Option<u64>) -> str {
+    match x {
+        .Some(n) => "$n",
+        .None => "-",
+    }
+}
+
+fn dump_inline(i: Inline, mut out: str) {
+    match i {
+        .Text(t, s) => out.push("T<${flags(s)}>$t"),
+        .Link(t, u, s) => out.push("L<${flags(s)}>$t $u"),
+        .User(id) => out.push("U$id"),
+        .Chan(id) => out.push("C$id"),
+        .Role(id) => out.push("R$id"),
+        .Game(id) => out.push("G$id"),
+        .Emoji(name, id, a) => out.push("E$name $id ${if a { 1u64 } else { 0u64 }}"),
+        .Unicode(q, s) => out.push("N<${flags(s)}>$q"),
+        .Timestamp(u, style) => {
+            out.push("S$u ")
+            out.push_char(std.text.Char(style))
+        }
+        .Everyone(w) => out.push("V$w"),
+        .Command(name) => out.push("M$name"),
+        .Nav(page) => out.push("A$page"),
+        .ChannelLink(g, c, m, url) => out.push("H${opt(g)} $c ${opt(m)} $url"),
+        .Covered(n, inner) => {
+            out.push("X$n ")
+            dump_inline(inner.view(), mut out)
+        }
+    }
+    out.push("\x1f")
+}
+
+pub fn dump(blocks: Vec<Block>) -> str {
+    let out = ""
+    for b in blocks {
+        match b {
+            .Line(kind, quote, inlines) => {
+                let k = match kind {
+                    .Normal => "n",
+                    .Heading(n) => "h$n",
+                    .Bullet(d) => "b$d",
+                    .Numbered(n, d) => "o$n.$d",
+                    .Subtext => "s",
+                }
+                out.push("\x1eL$k ${if quote { 1u64 } else { 0u64 }}\x1f")
+                for i in inlines {
+                    dump_inline(i, mut out)
+                }
+            }
+            .Code(lang, code, quote, spoiler) => out.push("\x1eC ${if quote { 1u64 } else { 0u64 }} ${opt(spoiler)} $lang\x1f$code"),
+        }
+    }
+    move out
+}
+
+fn count(blocks: Vec<Block>) -> u64 {
+    let n = blocks.len()
+    for b in blocks {
+        if b is .Line(_, _, inlines) { n += inlines.len() }
+    }
+    n
+}
+
+fn markdown(msgs: Vec<str>) -> u64 {
+    let total: u64 = 0
+    for m in msgs {
+        total += count(parse(m))
+    }
+    total
+}
+
+fn permissions_round(g: GuildData, by_id: Map<u64, u64>) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    for i in 0..g.channels.len() {
+        let p = channel_perms(g, by_id, i)
+        h = mix(h, if p & VIEW_CHANNEL != 0 { p } else { 0u64 })
+    }
+    h
+}
+
+fn search_round(data: SearchData) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    for q in data.queries {
+        let found: Vec<u64> = []
+        for i in 0..data.labels.len() {
+            if switcher_score(data.labels[i].label, data.labels[i].sub, q) is .Some(rank) {
+                found.push((rank.to_u64() << 32) | i)
+            }
+        }
+        found.sort()
+        for k in 0..(if found.len() < 30 { found.len() } else { 30u64 }) {
+            h = mix(h, found[k])
+        }
+        for i in 0..data.labels.len() {
+            if choice_score(data.labels[i].label, q) is .Some(score) {
+                h = mix(h, (score.to_u64() << 32) | i)
+            }
+        }
+    }
+    h
+}
+
+fn decode_round(lines: Vec<str>) -> u64 fails { std.json.Bad } {
+    let h: u64 = 0xcbf29ce484222325
+    for line in lines {
+        let m = std.json.decode<Dispatch>(line)?
+        h = mix(h, m.s)
+        h = mix_str(h, m.d.id)
+        h = mix(h, m.d.content.len())
+        h = mix(h, m.d.author.username.len())
+        h = mix(h, m.d.mentions.len() * 1000 + m.d.attachments.len() * 10 + m.d.mention_roles.len())
+    }
+    h
+}
+
+fn report(ns: u64, sum: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$ns $sum\n")?
+}
+
+fn run(what: str, rounds: u64, dir: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let sum: u64 = 0
+    if what == "markdown" || what == "dump" {
+        let file = if what == "dump" { "odd.json" } else { "messages.json" }
+        let msgs = std.json.decode<Vec<str>>(std.sys.Fs.read_text("$dir/$file")?)?
+        if what == "dump" {
+            for m in msgs {
+                std.sys.Stdio.write_out(dump(parse(m)))?
+                std.sys.Stdio.write_out("\x1d\n")?
+            }
+            return
+        }
+        for m in msgs {
+            sum = mix_str(sum, dump(parse(m)))
+        }
+        let start = std.perf.now_ns()
+        for r in 0..rounds {
+            let n = markdown(msgs)
+            sum = mix(sum, n.black_box())
+        }
+        report(std.perf.now_ns() - start, sum)?
+    } else if what == "permissions" {
+        let g = std.json.decode<GuildData>(std.sys.Fs.read_text("$dir/guild.json")?)?
+        let by_id: Map<u64, u64> = Map.new()
+        for i in 0..g.channels.len() {
+            by_id.insert(g.channels[i].id, i)
+        }
+        let start = std.perf.now_ns()
+        for r in 0..rounds {
+            sum = mix(sum, permissions_round(g, by_id).black_box())
+        }
+        report(std.perf.now_ns() - start, sum)?
+    } else if what == "search" {
+        let data = std.json.decode<SearchData>(std.sys.Fs.read_text("$dir/search.json")?)?
+        let start = std.perf.now_ns()
+        for r in 0..rounds {
+            sum = mix(sum, search_round(data).black_box())
+        }
+        report(std.perf.now_ns() - start, sum)?
+    } else {
+        let text = std.sys.Fs.read_text("$dir/gateway.jsonl")?
+        let lines: Vec<str> = []
+        for l in text.lines() {
+            lines.push(l.clone())
+        }
+        let start = std.perf.now_ns()
+        for r in 0..rounds {
+            sum = mix(sum, decode_round(lines)?.black_box())
+        }
+        report(std.perf.now_ns() - start, sum)?
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let a = std.os.args()
+        if a.len() < 3 {
+            std.sys.Stdio.eprintln("usage: bloodcord markdown|permissions|search|decode|dump ROUNDS DATA_DIR")
+            return 2
+        }
+        try {
+            run(a[0], std.num.parse_u64(a[1])?, a[2])?
+        } catch {
+            std.sys.IoError { path, .. } => {
+                std.sys.Stdio.eprintln("could not read or write $path")
+                return 1
+            }
+            std.Malformed { .. } | std.json.Bad { .. } => {
+                std.sys.Stdio.eprintln("bad input")
+                return 1
+            }
+            _ => {
+                std.sys.Stdio.eprintln("bad arguments")
+                return 1
+            }
+        }
+    }
+    0
+}

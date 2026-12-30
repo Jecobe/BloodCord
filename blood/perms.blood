@@ -1,0 +1,97 @@
+// Channel permissions, ported from RustCord's apps/rustcord/src/store.rs (base_perms, overwritten_perms).
+// Required Notice: Copyright (c) 2026 VRonGitHub (https://github.com/VRonGitHub/RustCord)
+namespace bloodcord
+
+const ADMINISTRATOR: u64 = 1 << 3
+const VIEW_CHANNEL: u64 = 1 << 10
+
+@derive(std.Json)
+pub struct Overwrite {
+    id: u64
+    kind: u64
+    allow: str
+    deny: str
+}
+
+@derive(std.Json)
+pub struct GuildRole {
+    id: u64
+    permissions: str
+}
+
+@derive(std.Json)
+pub struct Channel {
+    id: u64
+    kind: u64
+    parent_id: u64
+    overwrites: Vec<Overwrite>
+}
+
+@derive(std.Json)
+pub struct GuildData {
+    id: u64
+    owner_id: u64
+    me: u64
+    my_roles: Vec<u64>
+    roles: Vec<GuildRole>
+    channels: Vec<Channel>
+}
+
+// Discord sends permission sets as decimal strings.
+fn bits(s: str) -> u64 {
+    std.num.parse_u64(s) ?? 0
+}
+
+fn is_thread(k: u64) -> bool {
+    k == 10 || k == 11 || k == 12
+}
+
+fn base_perms(g: GuildData) -> u64 {
+    if g.owner_id == g.me { return std.u64.MAX }
+    let perms: u64 = 0
+    for r in g.roles {
+        if r.id == g.id || g.my_roles.contains(r.id) { perms |= bits(r.permissions) }
+    }
+    if perms & ADMINISTRATOR != 0 { return std.u64.MAX }
+    perms
+}
+
+fn apply(g: GuildData, ch: Channel, base: u64) -> u64 {
+    let perms = base
+    if ch.overwrites.len() == 0 { return perms }
+    for o in ch.overwrites {
+        if o.id == g.id && o.kind != 1 {
+            perms &= ~bits(o.deny)
+            perms |= bits(o.allow)
+            break
+        }
+    }
+    let allow: u64 = 0
+    let deny: u64 = 0
+    for o in ch.overwrites {
+        if o.kind != 1 && o.id != g.id && g.my_roles.contains(o.id) {
+            allow |= bits(o.allow)
+            deny |= bits(o.deny)
+        }
+    }
+    perms &= ~deny
+    perms |= allow
+    for o in ch.overwrites {
+        if o.kind == 1 && o.id == g.me {
+            perms &= ~bits(o.deny)
+            perms |= bits(o.allow)
+            break
+        }
+    }
+    perms
+}
+
+/// Your permissions in a channel; threads follow their parent's overwrites.
+pub fn channel_perms(g: GuildData, by_id: Map<u64, u64>, i: u64) -> u64 {
+    let base = base_perms(g)
+    if base == std.u64.MAX { return base }
+    if is_thread(g.channels[i].kind) {
+        if by_id.lookup(g.channels[i].parent_id) is .Some(p) { return apply(g, g.channels[p], base) }
+    }
+    apply(g, g.channels[i], base)
+}

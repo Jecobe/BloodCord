@@ -1,0 +1,65 @@
+// Quick switcher and choice scoring, ported from RustCord's ui/switcher.rs and ui/slash.rs.
+// Required Notice: Copyright (c) 2026 VRonGitHub (https://github.com/VRonGitHub/RustCord)
+namespace bloodcord
+
+/// Names that start with what's typed rank above ones that only contain it.
+pub fn switcher_score(label: str, sub: str, q: str) -> Option<u8> {
+    if q.is_empty() { return .Some(2) }
+    let at: u64 = 0
+    while at < label.len() && label.byte(at) == '#' { at += 1 }
+    let l = std.text.lower(label[at..label.len()])
+    if l.starts_with(q) {
+        .Some(0)
+    } else if l.contains(q) {
+        .Some(1)
+    } else if std.text.lower(sub).contains(q) {
+        .Some(2)
+    } else {
+        .None
+    }
+}
+
+/// Every character of `needle`, in order, in `hay`.
+pub fn fuzzy(needle: str, hay: str) -> bool {
+    let n = std.text.char_count(needle)
+    let h = std.text.char_count(hay)
+    if n > h { return false }
+    if n == h { return needle == hay }
+    let at: u64 = 0
+    for c in needle.chars() {
+        let want: u32 = c
+        let found = false
+        while at < hay.len() {
+            let d = std.text.decode_char(hay, at)
+            let got: u32 = d.c
+            at += d.len
+            if got == want {
+                found = true
+                break
+            }
+        }
+        if !found { return false }
+    }
+    true
+}
+
+pub fn choice_score(name: str, q: str) -> Option<u8> {
+    let n = std.text.lower(name)
+    if n.starts_with(q) { return .Some(if n == q { 10u8 } else { 7u8 }) }
+    if n.contains(q) { return .Some(5) }
+    if all_words(n, q) { return .Some(3) }
+    if fuzzy(q, n) { .Some(1) } else { .None }
+}
+
+fn all_words(n: str, q: str) -> bool {
+    let start: u64 = 0
+    let at: u64 = 0
+    while at <= q.len() {
+        if at == q.len() || q.byte(at) == ',' || q.byte(at) == ' ' {
+            if at > start && !n.contains(q[start..at]) { return false }
+            start = at + 1
+        }
+        at += 1
+    }
+    true
+}
