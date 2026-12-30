@@ -1,0 +1,96 @@
+// The emoji search, ported from RustCord's apps/rustcord/src/emoji.rs (Search, whole_word, search_terms).
+// Required Notice: Copyright (c) 2026 VRonGitHub (https://github.com/VRonGitHub/RustCord)
+namespace bloodcord
+
+@derive(std.Json)
+pub struct Named {
+    e: str
+    n: str
+}
+
+@derive(std.Json)
+pub struct Described {
+    e: str
+    c: str
+    w: str
+}
+
+@derive(std.Json)
+pub struct EmojiTable {
+    list: Vec<Named>
+    search: Vec<Described>
+}
+
+pub struct Search {
+    needle: str
+    typed: str
+}
+
+/// For what's typed in the search box, one colon off each end; None when nothing is.
+pub fn new_search(query: str) -> Option<Search> {
+    let from: u64 = if has_at(query, 0, ":") { 1 } else { 0 }
+    let to = query.len()
+    if to > from && query.byte(to - 1) == ':' { to -= 1 }
+    let typed = std.text.lower(query[from..to])
+    if typed.is_empty() { return .None }
+    let needle = typed.replace(" ", "").replace("_", "")
+    .Some(Search { needle, typed })
+}
+
+/// A name answers when it contains the query (underscores aside).
+fn matches_name(s: Search, name: str) -> bool {
+    std.text.lower(name).replace("_", "").contains(s.needle)
+}
+
+fn any_word(s: Search, words: str) -> bool {
+    let start: u64 = 0
+    let at: u64 = 0
+    while at <= words.len() {
+        if at == words.len() || words.byte(at) == ' ' {
+            if at > start && matches_name(s, words[start..at]) { return true }
+            start = at + 1
+        }
+        at += 1
+    }
+    false
+}
+
+fn emoji_key(e: str) -> str {
+    e.replace("\u{FE0F}", "")
+}
+
+fn matches_standard(s: Search, terms: Map<str, u64>, table: EmojiTable, emoji: str, name: str) -> bool {
+    if matches_name(s, name) { return true }
+    let key = emoji_key(emoji)
+    let .Some(i) = terms.lookup(key) else { return false }
+    any_word(s, table.search[i].c) || any_word(s, table.search[i].w)
+}
+
+fn score(s: Search, name: str, frecency: Option<f64>) -> f64 {
+    let lower = std.text.lower(name)
+    let exact = lower == s.typed
+    let word = whole_word(lower, s.typed) || whole_word(name, s.typed)
+    let prefix = lower.starts_with(s.typed)
+    let base = 1.0 + (if exact { 4.0 } else { 0.0 }) + (if word { 2.0 } else { 0.0 }) + (if prefix { 1.0 } else { 0.0 })
+    match frecency {
+        .Some(f) => base * (if f / 100.0 > 1.0 { f / 100.0 } else { 1.0 }),
+        .None => base,
+    }
+}
+
+fn word_ends(name: str, at: u64) -> bool {
+    at >= name.len() || name.byte(at) == '_' || std.text.is_ascii_upper(name.byte(at))
+}
+
+// (^|_|[A-Z])word s?([A-Z]|_|$)
+fn whole_word(name: str, word: str) -> bool {
+    for i in 0..name.len() {
+        if !boundary(name, i) { continue }
+        let starts = i == 0 || name.byte(i - 1) == '_' || std.text.is_ascii_upper(name.byte(i - 1))
+        if starts && has_at(name, i, word) {
+            let rest = i + word.len()
+            if word_ends(name, rest) || (has_at(name, rest, "s") && word_ends(name, rest + 1)) { return true }
+        }
+    }
+    false
+}

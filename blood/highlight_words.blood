@@ -1,0 +1,95 @@
+// The highlighter's word lists, generated from RustCord's apps/rustcord/src/highlight.rs.
+// Required Notice: Copyright (c) 2026 VRonGitHub (https://github.com/VRonGitHub/RustCord)
+namespace bloodcord
+
+const RUST_KW: [str; 37] = [
+    "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "self", "static", "struct", "super", "trait", "type", "union", "unsafe", "use", "where", "while", "yield",
+]
+
+const RUST_TYPES: [str; 23] = [
+    "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize", "f32", "f64", "str", "char", "bool", "Box", "Option", "Result", "String", "Vec", "Self",
+]
+
+const RUST_BUILTINS: [str; 32] = [
+    "Copy", "Send", "Sized", "Sync", "Drop", "Fn", "FnMut", "FnOnce", "ToOwned", "Clone", "Debug", "PartialEq", "PartialOrd", "Eq", "Ord", "AsRef", "AsMut", "Into", "From", "Default", "Iterator", "Extend", "IntoIterator", "DoubleEndedIterator", "ExactSizeIterator", "SliceConcatExt", "ToString", "Some", "None", "Ok", "Err", "drop",
+]
+
+const JS_KW: [str; 54] = [
+    "as", "async", "await", "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do", "else", "export", "extends", "finally", "for", "from", "function", "get", "if", "import", "in", "instanceof", "let", "new", "of", "return", "set", "static", "super", "switch", "this", "throw", "try", "typeof", "var", "void", "while", "with", "yield", "interface", "type", "enum", "implements", "private", "public", "protected", "readonly", "declare", "namespace", "abstract", "keyof",
+]
+
+const JS_TYPES: [str; 9] = [
+    "string", "number", "boolean", "any", "unknown", "never", "object", "symbol", "bigint",
+]
+
+const JS_BUILTINS: [str; 33] = [
+    "Object", "Array", "String", "Number", "Boolean", "Function", "Symbol", "Map", "Set", "WeakMap", "WeakSet", "Promise", "JSON", "Math", "Date", "RegExp", "Error", "TypeError", "console", "window", "document", "require", "module", "exports", "process", "globalThis", "setTimeout", "setInterval", "clearTimeout", "clearInterval", "parseInt", "parseFloat", "fetch",
+]
+
+const JS_LIT: [str; 6] = [
+    "true", "false", "null", "undefined", "NaN", "Infinity",
+]
+
+const PY_KW: [str; 36] = [
+    "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import", "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while", "with", "yield", "match", "case", "self", "cls",
+]
+
+const PY_BUILTINS: [str; 33] = [
+    "print", "len", "range", "open", "str", "int", "float", "list", "dict", "set", "tuple", "bool", "type", "isinstance", "super", "enumerate", "zip", "map", "filter", "sorted", "sum", "min", "max", "abs", "input", "repr", "round", "any", "all", "iter", "next", "object", "Exception",
+]
+
+const PY_LIT: [str; 3] = [
+    "True", "False", "None",
+]
+
+const C_KW: [str; 81] = [
+    "auto", "break", "case", "catch", "class", "const", "constexpr", "continue", "default", "delete", "do", "else", "enum", "explicit", "extern", "for", "friend", "goto", "if", "inline", "namespace", "new", "operator", "private", "protected", "public", "return", "sizeof", "static", "struct", "switch", "template", "this", "throw", "try", "typedef", "typename", "union", "using", "virtual", "volatile", "while", "override", "final", "import", "package", "extends", "implements", "interface", "abstract", "synchronized", "throws", "instanceof", "var", "val", "fun", "when", "is", "in", "out", "object", "companion", "base", "readonly", "ref", "foreach", "get", "set", "async", "await", "lock", "params", "go", "func", "chan", "defer", "select", "range", "fallthrough", "map", "type",
+]
+
+const C_TYPES: [str; 44] = [
+    "int", "long", "short", "char", "float", "double", "void", "bool", "unsigned", "signed", "size_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t", "int8_t", "int16_t", "int32_t", "int64_t", "string", "String", "boolean", "byte", "decimal", "object", "dynamic", "Integer", "Object", "Int", "Unit", "Any", "List", "error", "rune", "uint", "uint8", "uint32", "uint64", "int8", "int32", "int64", "float32", "float64", "std",
+]
+
+const C_LIT: [str; 7] = [
+    "true", "false", "null", "nullptr", "NULL", "nil", "iota",
+]
+
+const C_BUILTINS: [str; 16] = [
+    "printf", "scanf", "malloc", "free", "cout", "cin", "endl", "System", "Console", "println", "fmt", "make", "len", "append", "cap", "panic",
+]
+
+const LUA_KW: [str; 19] = [
+    "and", "break", "do", "else", "elseif", "end", "for", "function", "goto", "if", "in", "local", "not", "or", "repeat", "return", "then", "until", "while",
+]
+
+const LUA_BUILTINS: [str; 24] = [
+    "print", "pairs", "ipairs", "type", "tostring", "tonumber", "require", "table", "string", "math", "game", "workspace", "script", "Instance", "Vector3", "CFrame", "wait", "task", "pcall", "error", "setmetatable", "getmetatable", "select", "next",
+]
+
+const LUA_LIT: [str; 3] = [
+    "true", "false", "nil",
+]
+
+const SH_KW: [str; 18] = [
+    "if", "then", "else", "elif", "fi", "for", "while", "do", "done", "case", "esac", "in", "function", "return", "export", "local", "until", "select",
+]
+
+const SH_BUILTINS: [str; 28] = [
+    "echo", "cd", "ls", "cat", "grep", "sed", "awk", "rm", "cp", "mv", "mkdir", "sudo", "apt", "npm", "pip", "cargo", "git", "curl", "chmod", "source", "exit", "read", "printf", "set", "unset", "Write-Host", "Get-ChildItem", "Set-Location",
+]
+
+const SQL_KW: [str; 49] = [
+    "select", "from", "where", "insert", "into", "values", "update", "set", "delete", "create", "table", "drop", "alter", "add", "join", "left", "right", "inner", "outer", "on", "as", "and", "or", "not", "null", "is", "in", "like", "order", "by", "group", "having", "limit", "offset", "distinct", "primary", "key", "foreign", "references", "index", "union", "all", "case", "when", "then", "else", "end", "exists", "default",
+]
+
+const SQL_TYPES: [str; 14] = [
+    "int", "integer", "bigint", "text", "varchar", "char", "boolean", "date", "timestamp", "real", "float", "decimal", "serial", "blob",
+]
+
+const CSS_KW: [str; 8] = [
+    "important", "media", "import", "keyframes", "from", "to", "font-face", "supports",
+]
+
+const BOOL_LIT: [str; 8] = [
+    "true", "false", "null", "yes", "no", "on", "off", "~",
+]

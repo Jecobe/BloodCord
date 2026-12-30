@@ -25,11 +25,21 @@ bins = {"Rust (as RustCord ships)": root / "rust/target/shipped/release/rustcord
         "Rust (matched)": root / "rust/target/matched/release/rustcord-baseline",
         "Blood": root / "bloodcord"}
 
-# Parity first: identical parser output on every odd message, or no numbers.
-dumps = [subprocess.run([b, "dump", "1", "data"], cwd=root, capture_output=True, check=True).stdout for b in bins.values()]
-if len(set(dumps)) != 1:
-    sys.exit("parser outputs differ")
-print(f"parity: {dumps[0].count(bytes([29, 10])):,} messages, identical output\n")
+# RustCord's emoji table, written by its own code for the Blood side to read.
+for d in ("data", "data/fuzz"):
+    sh([str(bins["Rust (as RustCord ships)"]), "emojitable", "0", d])
+
+def output(binary, work, data):
+    return subprocess.run([binary, work, "0", data], cwd=root, capture_output=True, check=True).stdout
+
+# Parity first: every program has to print exactly the same, or no numbers.
+for work, data in [("dump", "data"), ("highlight", "data"), ("highlight", "data/fuzz"), ("emoji", "data"),
+                   ("emoji", "data/fuzz"), ("login", "data"), ("servers", "data")]:
+    got = [output(b, work, data) for b in bins.values()]
+    if len(set(got)) != 1 or not got[0]:
+        sys.exit(f"{work} on {data}: outputs differ")
+    print(f"parity: {work:9} {data:9} {len(got[0]):>10,} bytes, identical")
+print()
 
 def one(binary, work, rounds):
     """(nanoseconds per round, checksum)"""
@@ -38,7 +48,9 @@ def one(binary, work, rounds):
     return int(ns) / rounds, total
 
 works = [("markdown", "Parse 10,000 messages", 20), ("permissions", "Permissions of 500 channels", 2000),
-         ("search", "16 quick-switcher searches, 3,000 names", 10), ("decode", "Decode 5,000 gateway messages", 30)]
+         ("search", "16 quick-switcher searches, 3,000 names", 10), ("decode", "Decode 5,000 gateway messages", 30),
+         ("login", "Filter a 4 MB login payload", 30), ("servers", "Read 100 servers' channels and roles", 30),
+         ("emoji", "20 emoji autocomplete searches", 10), ("highlight", "Highlight 4,000 code blocks", 10)]
 print("| Workload | " + " | ".join(bins) + " |")
 print("|---" * (len(bins) + 1) + "|")
 for work, title, rounds in works:
@@ -55,5 +67,4 @@ for work, title, rounds in works:
         unit = f"{t / 1e6:.2f} ms" if t >= 1e6 else f"{t / 1e3:.1f} µs"
         cells.append(unit if name == "Rust (as RustCord ships)" else f"{unit} ({t / base:.2f}×)")
     print(f"| {title} | " + " | ".join(cells) + " |")
-print("| Program size | " + " | ".join(f"{os.path.getsize(b) / 1024:.0f} KB" for b in bins.values()) + " |")
 print("\nTimes are medians; × is time relative to Rust as shipped (below 1 is faster).")

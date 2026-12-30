@@ -4,7 +4,12 @@
 #![allow(dead_code)]
 
 mod emoji;
+mod emoji_data;
+mod emoji_search;
+mod highlight;
 mod markdown;
+mod more;
+mod ready_lite;
 mod i18n {
     pub fn tr(s: &str) -> &str {
         s
@@ -377,10 +382,11 @@ fn main() {
             let data: SearchData = serde_json::from_str(&read("search.json")).unwrap();
             timed(rounds, 0, || search_round(&data));
         }
-        _ => {
+        "decode" => {
             let text = read("gateway.jsonl");
             let lines: Vec<&str> = text.lines().collect();
             timed(rounds, 0, || decode_round(&lines));
         }
+        _ => more::run(what, rounds, dir),
     }
 }

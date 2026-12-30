@@ -1,0 +1,406 @@
+// The code-block tokenizer, ported from RustCord's apps/rustcord/src/highlight.rs.
+// Required Notice: Copyright (c) 2026 VRonGitHub (https://github.com/VRonGitHub/RustCord)
+namespace bloodcord
+
+const T_PLAIN: u8 = 0
+const T_KEYWORD: u8 = 1
+const T_TYPE: u8 = 2
+const T_BUILTIN: u8 = 3
+const T_TITLE: u8 = 4
+const T_LITERAL: u8 = 5
+const T_ATTR: u8 = 6
+const T_META: u8 = 7
+const T_NUMBER: u8 = 8
+const T_STR: u8 = 9
+const T_COMMENT: u8 = 10
+const T_SECTION: u8 = 11
+const T_ADDITION: u8 = 12
+const T_DELETION: u8 = 13
+
+@derive(Copy)
+pub struct Span {
+    from: u64
+    to: u64
+    tok: u8
+}
+
+// id: 1 rust, 2 js, 3 python, 4 c family, 5 lua, 6 shell, 7 sql, 8 json, 9 yaml, 10 toml, 11 css
+struct Lang {
+    id: u8
+    line1: str = ""
+    line2: str = ""
+    open: str = ""
+    close: str = ""
+    quotes: str = ""
+    calls: bool = false
+    rust: bool = false
+    decorators: bool = false
+    preprocessor: bool = false
+    keys: bool = false
+    sections: bool = false
+    dollar_vars: bool = false
+    case_insensitive: bool = false
+}
+
+fn lang(name: str) -> Option<Lang> {
+    match name {
+        "rust" | "rs" => .Some(Lang { id: 1, line1: "//", open: "/*", close: "*/", quotes: "\"'", calls: true, rust: true }),
+        "js" | "javascript" | "jsx" | "mjs" | "cjs" | "ts" | "typescript" | "tsx" | "node" => .Some(Lang { id: 2, line1: "//", open: "/*", close: "*/", quotes: "\"'`", calls: true, decorators: true }),
+        "py" | "python" | "python3" | "py3" | "gyp" => .Some(Lang { id: 3, line1: "#", quotes: "\"'", decorators: true }),
+        "c" | "h" | "cpp" | "c++" | "cc" | "hpp" | "cxx" | "cs" | "csharp" | "c#" | "java" | "kotlin" | "kt" | "go" | "golang" | "swift" | "dart" | "scala" | "php" | "glsl" | "hlsl" | "arduino" | "ino" => .Some(Lang { id: 4, line1: "//", open: "/*", close: "*/", quotes: "\"'`", calls: true, decorators: true, preprocessor: true }),
+        "lua" | "luau" => .Some(Lang { id: 5, line1: "--", open: "--[[", close: "]]", quotes: "\"'", calls: true }),
+        "sh" | "bash" | "shell" | "zsh" | "console" | "ps1" | "powershell" | "pwsh" | "bat" | "cmd" => .Some(Lang { id: 6, line1: "#", quotes: "\"'", dollar_vars: true }),
+        "sql" | "mysql" | "pgsql" | "postgres" | "sqlite" => .Some(Lang { id: 7, line1: "--", open: "/*", close: "*/", quotes: "'\"", case_insensitive: true }),
+        "json" | "jsonc" | "json5" => .Some(Lang { id: 8, line1: "//", quotes: "\"", keys: true }),
+        "yaml" | "yml" => .Some(Lang { id: 9, line1: "#", quotes: "\"'", keys: true }),
+        "toml" | "ini" | "cfg" | "conf" | "properties" | "env" => .Some(Lang { id: 10, line1: "#", line2: ";", quotes: "\"'", keys: true, sections: true }),
+        "css" | "scss" | "sass" | "less" => .Some(Lang { id: 11, line1: "//", open: "/*", close: "*/", quotes: "\"'", keys: true }),
+        _ => .None,
+    }
+}
+
+fn in_list(list: [str], w: str) -> bool {
+    for x in list {
+        if x == w { return true }
+    }
+    false
+}
+
+fn is_keyword(id: u8, w: str) -> bool {
+    match id {
+        1 => in_list(RUST_KW, w),
+        2 => in_list(JS_KW, w),
+        3 => in_list(PY_KW, w),
+        4 => in_list(C_KW, w),
+        5 => in_list(LUA_KW, w),
+        6 => in_list(SH_KW, w),
+        7 => in_list(SQL_KW, w),
+        11 => in_list(CSS_KW, w),
+        _ => false,
+    }
+}
+
+fn is_literal(id: u8, w: str) -> bool {
+    match id {
+        1 | 6 | 7 | 10 => w == "true" || w == "false",
+        2 => in_list(JS_LIT, w),
+        3 => in_list(PY_LIT, w),
+        4 => in_list(C_LIT, w),
+        5 => in_list(LUA_LIT, w),
+        8 => w == "true" || w == "false" || w == "null",
+        9 => in_list(BOOL_LIT, w),
+        _ => false,
+    }
+}
+
+fn is_type_word(id: u8, w: str) -> bool {
+    match id {
+        1 => in_list(RUST_TYPES, w),
+        2 => in_list(JS_TYPES, w),
+        4 => in_list(C_TYPES, w),
+        7 => in_list(SQL_TYPES, w),
+        _ => false,
+    }
+}
+
+fn is_builtin(id: u8, w: str) -> bool {
+    match id {
+        1 => in_list(RUST_BUILTINS, w),
+        2 => in_list(JS_BUILTINS, w),
+        3 => in_list(PY_BUILTINS, w),
+        4 => in_list(C_BUILTINS, w),
+        5 => in_list(LUA_BUILTINS, w),
+        6 => in_list(SH_BUILTINS, w),
+        _ => false,
+    }
+}
+
+fn is_def(id: u8, w: str) -> bool {
+    match id {
+        1 => w == "fn" || w == "struct" || w == "enum" || w == "trait" || w == "type" || w == "union" || w == "mod",
+        2 => w == "function" || w == "class" || w == "interface" || w == "enum" || w == "type",
+        3 => w == "def" || w == "class",
+        4 => w == "class" || w == "struct" || w == "interface" || w == "enum" || w == "func" || w == "fun" || w == "namespace",
+        5 => w == "function",
+        _ => false,
+    }
+}
+
+fn is_ident_start(c: u8) -> bool {
+    std.text.is_ascii_alpha(c) || c == '_' || c >= 0x80
+}
+
+fn is_ident(c: u8) -> bool {
+    std.text.is_ascii_alnum(c) || c == '_' || c >= 0x80
+}
+
+fn boundary(code: str, i: u64) -> bool {
+    i >= code.len() || (code.byte(i) & 0xC0) != 0x80
+}
+
+// The next byte that is not a space or tab, or 0.
+fn next_mark(code: str, j: u64) -> u8 {
+    let k = j
+    while k < code.len() {
+        let x = code.byte(k)
+        if x != ' ' && x != '\t' { return x }
+        k += 1
+    }
+    0
+}
+
+fn has_quote(quotes: str, c: u8) -> bool {
+    for k in 0..quotes.len() {
+        if quotes.byte(k) == c { return true }
+    }
+    false
+}
+
+pub fn tokenize(lang_name: str, code: str) -> Vec<Span> {
+    let trimmed = lang_name.trim()
+    let ln = std.text.ascii_lower_str(trimmed)
+    if ln == "diff" || ln == "patch" { return diff_spans(code) }
+    if ln == "html" || ln == "xml" || ln == "svg" || ln == "xhtml" || ln == "vue" { return markup_spans(code) }
+    let .Some(l) = lang(ln) else { return [] }
+    let n = code.len()
+    let out: Vec<Span> = []
+    let i: u64 = 0
+    let line_start = true
+    let prev_word = ""
+    while i < n {
+        let c = code.byte(i)
+        if c == '\n' {
+            line_start = true
+            i += 1
+            continue
+        }
+        if c == ' ' || c == '\t' || c == '\r' {
+            i += 1
+            continue
+        }
+        let was_line_start = line_start
+        line_start = false
+        // Block comment first: Lua's --[[.
+        if l.open.len() > 0 && has_at(code, i, l.open) {
+            let end = n
+            if find_str(code, i + l.open.len(), l.close) is .Some(p) { end = p + l.close.len() }
+            out.push(Span { from: i, to: end, tok: T_COMMENT })
+            i = end
+            continue
+        }
+        if (has_at(code, i, l.line1) || (l.line2.len() > 0 && has_at(code, i, l.line2))) && !(l.rust && c == '#') {
+            let end = line_end(code, i)
+            out.push(Span { from: i, to: end, tok: T_COMMENT })
+            i = end
+            continue
+        }
+        if l.sections && was_line_start && c == '[' {
+            let end = line_end(code, i)
+            out.push(Span { from: i, to: end, tok: T_SECTION })
+            i = end
+            continue
+        }
+        if l.preprocessor && was_line_start && c == '#' {
+            let end = line_end(code, i)
+            out.push(Span { from: i, to: end, tok: T_META })
+            i = end
+            continue
+        }
+        if l.rust && c == '#' && (has_at(code, i, "#[") || has_at(code, i, "#![")) {
+            let depth: i64 = 0
+            let j = i
+            while j < n {
+                let d = code.byte(j)
+                if d == '[' {
+                    depth += 1
+                } else if d == ']' {
+                    depth -= 1
+                    if depth == 0 {
+                        j += 1
+                        break
+                    }
+                } else if d == '\n' {
+                    break
+                }
+                j += 1
+            }
+            out.push(Span { from: i, to: j, tok: T_META })
+            i = j
+            continue
+        }
+        if l.decorators && c == '@' && i + 1 < n && is_ident_start(code.byte(i + 1)) {
+            let j = i + 1
+            while j < n && (is_ident(code.byte(j)) || code.byte(j) == '.') { j += 1 }
+            out.push(Span { from: i, to: j, tok: T_META })
+            i = j
+            continue
+        }
+        if l.dollar_vars && c == '$' {
+            let j = i + 1
+            if j < n && code.byte(j) == '{' {
+                while j < n && code.byte(j) != '}' && code.byte(j) != '\n' { j += 1 }
+                j = if j + 1 < n { j + 1 } else { n }
+            } else {
+                while j < n && is_ident(code.byte(j)) { j += 1 }
+            }
+            out.push(Span { from: i, to: j, tok: T_LITERAL })
+            i = j
+            continue
+        }
+        if has_quote(l.quotes, c) {
+            // Rust: 'a is a lifetime, 'x' a char.
+            if l.rust && c == '\'' {
+                let is_char = (i + 2 < n && code.byte(i + 2) == '\'') || (i + 1 < n && code.byte(i + 1) == '\\')
+                if !is_char {
+                    let j = i + 1
+                    while j < n && is_ident(code.byte(j)) { j += 1 }
+                    i = if j > i + 1 { j } else { i + 1 }
+                    continue
+                }
+            }
+            let triple = (c == '"' || c == '\'') && i + 2 < n && code.byte(i + 1) == c && code.byte(i + 2) == c
+            let j = i + (if triple { 3u64 } else { 1u64 })
+            while j < n {
+                let d = code.byte(j)
+                if d == '\\' {
+                    j += 2
+                    continue
+                }
+                if triple {
+                    if j + 2 < n && d == c && code.byte(j + 1) == c && code.byte(j + 2) == c {
+                        j += 3
+                        break
+                    }
+                } else if d == c {
+                    j += 1
+                    break
+                } else if d == '\n' && c != '`' && !(l.rust && c == '"') {
+                    break
+                }
+                j += 1
+            }
+            if j > n { j = n }
+            let tok = if l.keys && next_mark(code, j) == ':' { T_ATTR } else { T_STR }
+            out.push(Span { from: i, to: j, tok })
+            i = j
+            continue
+        }
+        if std.text.is_ascii_digit(c) || (c == '.' && i + 1 < n && std.text.is_ascii_digit(code.byte(i + 1))) {
+            let j = i + 1
+            while j < n {
+                let d = code.byte(j)
+                if !(std.text.is_ascii_alnum(d) || d == '_' || (d == '.' && j + 1 < n && std.text.is_ascii_digit(code.byte(j + 1)))) { break }
+                j += 1
+            }
+            out.push(Span { from: i, to: j, tok: T_NUMBER })
+            i = j
+            continue
+        }
+        if is_ident_start(c) {
+            let j = i + 1
+            while j < n && (is_ident(code.byte(j)) || (l.keys && code.byte(j) == '-')) { j += 1 }
+            while j < n && !boundary(code, j) { j += 1 }
+            let word = owned(code, i, j)
+            let cmp = if l.case_insensitive { std.text.ascii_lower_str(word) } else { move word }
+            let next = next_mark(code, j)
+            if l.rust && j < n && code.byte(j) == '!' && !(j + 1 < n && code.byte(j + 1) == '=') {
+                out.push(Span { from: i, to: j + 1, tok: T_BUILTIN })
+                prev_word = move cmp
+                i = j + 1
+                continue
+            }
+            let tok = if l.keys && (next == ':' || (l.sections && next == '=')) && was_line_start {
+                T_ATTR
+            } else if is_keyword(l.id, cmp) {
+                T_KEYWORD
+            } else if is_literal(l.id, cmp) {
+                T_LITERAL
+            } else if is_type_word(l.id, cmp) {
+                T_TYPE
+            } else if is_builtin(l.id, cmp) {
+                T_BUILTIN
+            } else if is_def(l.id, prev_word) {
+                T_TITLE
+            } else if l.calls && next == '(' {
+                T_TITLE
+            } else {
+                T_PLAIN
+            }
+            if tok != T_PLAIN { out.push(Span { from: i, to: j, tok }) }
+            prev_word = move cmp
+            i = j
+            continue
+        }
+        i += 1
+        while i < n && !boundary(code, i) { i += 1 }
+    }
+    move out
+}
+
+fn diff_spans(code: str) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let start: u64 = 0
+    while start < code.len() {
+        let end = line_end(code, start)
+        let tok = if has_at(code, start, "+++") || has_at(code, start, "---") || has_at(code, start, "@@") {
+            T_META
+        } else if has_at(code, start, "+") {
+            T_ADDITION
+        } else if has_at(code, start, "-") {
+            T_DELETION
+        } else {
+            T_PLAIN
+        }
+        if tok != T_PLAIN { out.push(Span { from: start, to: end, tok }) }
+        start = end + 1
+    }
+    move out
+}
+
+fn tag_byte(c: u8) -> bool {
+    std.text.is_ascii_alnum(c) || c == '-' || c == ':'
+}
+
+fn markup_spans(code: str) -> Vec<Span> {
+    let n = code.len()
+    let out: Vec<Span> = []
+    let i: u64 = 0
+    while i < n {
+        if has_at(code, i, "<!--") {
+            let end = n
+            if find_str(code, i, "-->") is .Some(p) { end = p + 3 }
+            out.push(Span { from: i, to: end, tok: T_COMMENT })
+            i = end
+            continue
+        }
+        if code.byte(i) == '<' {
+            let j = i + 1
+            if j < n && (code.byte(j) == '/' || code.byte(j) == '!' || code.byte(j) == '?') { j += 1 }
+            let name_start = j
+            while j < n && tag_byte(code.byte(j)) { j += 1 }
+            if j > name_start { out.push(Span { from: name_start, to: j, tok: T_SECTION }) }
+            while j < n && code.byte(j) != '>' {
+                let c = code.byte(j)
+                if c == '"' || c == '\'' {
+                    let s = j
+                    j += 1
+                    while j < n && code.byte(j) != c { j += 1 }
+                    j = if j + 1 < n { j + 1 } else { n }
+                    out.push(Span { from: s, to: j, tok: T_STR })
+                    continue
+                }
+                if std.text.is_ascii_alpha(c) {
+                    let s = j
+                    while j < n && (tag_byte(code.byte(j)) || code.byte(j) == '_') { j += 1 }
+                    out.push(Span { from: s, to: j, tok: T_ATTR })
+                    continue
+                }
+                j += 1
+            }
+            i = if j + 1 < n { j + 1 } else { n }
+            continue
+        }
+        i += 1
+    }
+    move out
+}

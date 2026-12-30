@@ -1,0 +1,168 @@
+// The lean login (READY) filter, ported from the `ready_lite` module of RustCord's crates/discord/src/gateway.rs.
+// Required Notice: Copyright (c) 2026 VRonGitHub (https://github.com/VRonGitHub/RustCord)
+namespace bloodcord
+
+const READY_KEYS: [str; 17] = [
+    "user", "private_channels", "users", "relationships", "read_state", "user_guild_settings", "user_settings",
+    "user_settings_proto", "merged_members", "merged_presences", "presences", "sessions", "session_id",
+    "resume_gateway_url", "auth_token", "apex_experiments", "connected_accounts",
+]
+
+const GUILD_KEYS: [str; 17] = [
+    "id", "name", "icon", "owner_id", "unavailable", "properties", "members", "presences", "voice_states",
+    "premium_subscription_count", "premium_tier", "banner", "features", "premium_progress_bar_enabled",
+    "premium_features", "profile", "member_count",
+]
+
+const EVENT_KEYS: [str; 13] = [
+    "id", "guild_id", "channel_id", "creator_id", "creator", "name", "description", "scheduled_start_time",
+    "scheduled_end_time", "status", "entity_type", "entity_metadata", "image",
+]
+
+// What to do with a key: 0 skip, 1 keep as a value, 2 keep as its text, 3 filter the guilds, 4 filter the events.
+// Levels: 0 READY, 1 a guild, 2 a scheduled event.
+fn keep(level: u8, key: str) -> u8 {
+    if level == 0 {
+        if key == "guilds" { return 3 }
+        return if in_list(READY_KEYS, key) { 1u8 } else { 0u8 }
+    }
+    if level == 1 {
+        if key == "guild_scheduled_events" { return 4 }
+        if in_list(GUILD_KEYS, key) || key == "threads" { return 1 }
+        return if key == "channels" || key == "roles" || key == "emojis" || key == "stickers" { 2u8 } else { 0u8 }
+    }
+    if in_list(EVENT_KEYS, key) { 1u8 } else { 0u8 }
+}
+
+// `Pull` reads the payload once, front to back, as serde does for the Rust side.
+pub fn filter_object(mut p: std.json.Pull, level: u8) -> std.json.Value fails { std.json.Bad, std.Malformed } {
+    if p.peek_kind()? is .Null {
+        p.read_null()?
+        return .Null
+    }
+    let keys: Vec<str> = []
+    let values: Vec<std.json.Value> = []
+    p.enter_object()?
+    while p.next_field_key()? is .Some(raw) {
+        let key = std.text.from_utf8_slice(raw)?
+        let what = keep(level, key)
+        if what == 0 {
+            p.skip_value()?
+            continue
+        }
+        let value = if what == 1 {
+            p.decode<std.json.Value>()?
+        } else if what == 2 {
+            list_text(mut p)?
+        } else {
+            array_of(mut p, if what == 3 { 1u8 } else { 2u8 })?
+        }
+        keys.push(move key)
+        values.push(move value)
+    }
+    .Object { keys: keys.items, values: values.items }
+}
+
+fn array_of(mut p: std.json.Pull, level: u8) -> std.json.Value fails { std.json.Bad, std.Malformed } {
+    if p.peek_kind()? is .Null {
+        p.read_null()?
+        return .Null
+    }
+    let out: Vec<std.json.Value> = []
+    p.enter_array()?
+    while p.next_elem_kind()? is .Some(_) {
+        out.push(filter_object(mut p, level)?)
+    }
+    .List(out.items)
+}
+
+// A list kept as its JSON text.
+fn list_text(mut p: std.json.Pull) -> std.json.Value fails { std.json.Bad, std.Malformed } {
+    let kind = p.peek_kind()?
+    if kind is .Null {
+        p.read_null()?
+        return .Null
+    }
+    if kind is .Str { return .Str(p.read_str()?) }
+    let text = "["
+    p.enter_array()?
+    while p.next_elem_kind()? is .Some(_) {
+        if text.len() > 1 { text.push(",") }
+        text.push(std.text.from_utf8_slice(p.read_raw()?)?)
+    }
+    text.push("]")
+    .Str(move text)
+}
+
+// ---- the servers' lists, read into types (as model.rs does from that text) ----
+
+@derive(std.Json)
+pub struct Overwrite2 {
+    id: str
+    kind: u64
+    allow: str
+    deny: str
+}
+
+@derive(std.Json)
+pub struct ModelChannel {
+    id: str
+    kind: u64
+    name: Option<str>
+    topic: Option<str>
+    position: i64
+    parent_id: Option<str>
+    permission_overwrites: Vec<Overwrite2>
+}
+
+@derive(std.Json)
+pub struct ModelRole {
+    id: str
+    name: str
+    color: u64
+    position: i64
+    permissions: str
+    hoist: bool
+    managed: bool
+    mentionable: bool
+}
+
+@derive(std.Json)
+pub struct ModelEmoji {
+    id: str
+    name: str
+    animated: bool
+    available: bool
+    managed: bool
+}
+
+@derive(std.Json)
+pub struct ModelSticker {
+    id: str
+    name: str
+    tags: str
+}
+
+pub struct GuildTexts {
+    channels: str
+    roles: str
+    emojis: str
+    stickers: str
+}
+
+pub fn read_guild(g: GuildTexts, mut out: str) fails { std.json.Bad } {
+    let channels = std.json.decode<Vec<ModelChannel>>(g.channels)?
+    let roles = std.json.decode<Vec<ModelRole>>(g.roles)?
+    let emojis = std.json.decode<Vec<ModelEmoji>>(g.emojis)?
+    let stickers = std.json.decode<Vec<ModelSticker>>(g.stickers)?
+    out.push("${channels.len()} ${roles.len()} ${emojis.len()} ${stickers.len()};")
+    for c in channels {
+        out.push("${c.id}:${c.kind}:${c.position}:${c.permission_overwrites.len()},")
+    }
+    for r in roles {
+        out.push("${r.id}:${r.name}:${r.color}:${r.permissions},")
+    }
+    for e in emojis {
+        out.push("${e.id}:${e.name},")
+    }
+}

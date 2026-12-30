@@ -195,6 +195,8 @@ fn run(what: str, rounds: u64, dir: str) needs { std.sys.Fs, std.sys.Stdio } fai
             sum = mix(sum, search_round(data).black_box())
         }
         report(std.perf.now_ns() - start, sum)?
+    } else if what != "decode" {
+        run_more(what, rounds, dir)?
     } else {
         let text = std.sys.Fs.read_text("$dir/gateway.jsonl")?
         let lines: Vec<str> = []
@@ -213,7 +215,7 @@ pub fn main() -> u8 {
     provide { std.sys.Host } {
         let a = std.os.args()
         if a.len() < 3 {
-            std.sys.Stdio.eprintln("usage: bloodcord markdown|permissions|search|decode|dump ROUNDS DATA_DIR")
+            std.sys.Stdio.eprintln("usage: bloodcord markdown|permissions|search|decode|highlight|emoji|login|servers|dump ROUNDS DATA_DIR")
             return 2
         }
         try {
