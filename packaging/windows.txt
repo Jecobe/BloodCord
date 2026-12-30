@@ -1,0 +1,13 @@
+BloodCord for Windows (x86-64, needs a CPU with AVX2: most made since 2014)
+
+  Demo.cmd       offline demo, no account
+  Account.cmd    user account (read the warning below)
+
+Keep all the files together in one folder. The login window uses the WebView2
+runtime that comes with Windows 10 and 11.
+
+The programs are not code-signed, so Windows may warn you before running them.
+The Windows build has been compiled but never tried by a person.
+
+WARNING: Discord forbids unofficial clients and can permanently ban the account.
+Use a spare you can afford to lose. More: https://github.com/Jecobe/BloodCord

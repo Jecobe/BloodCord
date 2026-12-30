@@ -10,6 +10,7 @@ mod demo;
 mod discord;
 mod login;
 mod shape;
+mod store;
 
 #[path = "../../rust/src/emoji_data.rs"]
 mod emoji_data;
@@ -28,7 +29,7 @@ fn emoji() -> String {
 
 // Discord's login page in its own window; it saves the token itself.
 async fn browser_login() -> bool {
-    let window = std::env::current_exe().expect("own path").with_file_name("bloodcord-login");
+    let window = std::env::current_exe().expect("own path").with_file_name(format!("bloodcord-login{}", std::env::consts::EXE_SUFFIX));
     println!("Log in on Discord's page in the window that opens. Use a spare: Discord can ban unofficial clients.");
     match Command::new(&window).status().await {
         Ok(status) if status.success() => {
@@ -49,7 +50,10 @@ async fn browser_login() -> bool {
 #[tokio::main]
 async fn main() {
     // Other programs of this user may not attach to this process and read the token.
-    unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0) };
+    #[cfg(target_os = "linux")]
+    unsafe {
+        libc::prctl(libc::PR_SET_DUMPABLE, 0)
+    };
     let _ = rustls::crypto::ring::default_provider().install_default();
 
     let mut args = std::env::args().skip(1);
@@ -83,7 +87,7 @@ async fn main() {
         other => other.map(|t| t.unwrap()),
     };
 
-    let ui = std::env::current_exe().expect("own path").with_file_name("bloodcord-ui");
+    let ui = std::env::current_exe().expect("own path").with_file_name(format!("bloodcord-ui{}", std::env::consts::EXE_SUFFIX));
     let mut child = match Command::new(&ui).args(window_args).env_remove("DISCORD_TOKEN").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn() {
         Ok(child) => child,
         Err(e) => return eprintln!("guard: could not start {}: {e}", ui.display()),

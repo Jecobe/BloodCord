@@ -1,5 +1,6 @@
 //! Email and password login for a user account. Both are typed here, sent only
 //! to Discord and never stored; only the token Discord answers with is saved.
+use crate::store;
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 
@@ -23,7 +24,7 @@ fn read(status: u16, body: &Value) -> Answer {
         };
     }
     if !body["captcha_key"].is_null() {
-        return Answer::Refused("Discord wants a captcha, which BloodCord cannot show. Run ./bloodcord-guard --browser instead".into());
+        return Answer::Refused("Discord wants a captcha, which BloodCord cannot show. Run bloodcord-guard --browser instead".into());
     }
     // Field errors are nested: errors.<field>._errors[0].message
     let field = body["errors"].as_object().and_then(|e| e.values().find_map(|f| f["_errors"][0]["message"].as_str()));
@@ -32,10 +33,10 @@ fn read(status: u16, body: &Value) -> Answer {
 }
 
 // Reads one line with the terminal not showing it.
+#[cfg(unix)]
 fn hidden(prompt: &str) -> std::io::Result<String> {
     let mut old: libc::termios = unsafe { std::mem::zeroed() };
-    let terminal = unsafe { libc::tcgetattr(0, &mut old) } == 0;
-    if !terminal {
+    if unsafe { libc::tcgetattr(0, &mut old) } != 0 {
         return Err(std::io::Error::other("run this in your own terminal"));
     }
     let mut quiet = old;
@@ -47,23 +48,27 @@ fn hidden(prompt: &str) -> std::io::Result<String> {
     line
 }
 
+#[cfg(windows)]
+fn hidden(prompt: &str) -> std::io::Result<String> {
+    use windows_sys::Win32::System::Console::{GetConsoleMode, GetStdHandle, SetConsoleMode, ENABLE_ECHO_INPUT, STD_INPUT_HANDLE};
+    let input = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+    let mut old = 0;
+    if unsafe { GetConsoleMode(input, &mut old) } == 0 {
+        return Err(std::io::Error::other("run this in your own terminal"));
+    }
+    unsafe { SetConsoleMode(input, old & !ENABLE_ECHO_INPUT) };
+    let line = ask(prompt);
+    unsafe { SetConsoleMode(input, old) };
+    println!();
+    line
+}
+
 fn ask(prompt: &str) -> std::io::Result<String> {
     print!("{prompt}");
     std::io::stdout().flush()?;
     let mut line = String::new();
     std::io::stdin().lock().read_line(&mut line)?;
     Ok(line.trim_end_matches(['\r', '\n']).to_string())
-}
-
-fn save(token: &str) -> std::io::Result<String> {
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    let dir = format!("{}/.config/bloodcord", std::env::var("HOME").map_err(std::io::Error::other)?);
-    std::fs::create_dir_all(&dir)?;
-    let path = format!("{dir}/user-token");
-    let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&path)?;
-    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    writeln!(file, "{token}")?;
-    Ok(path)
 }
 
 pub async fn run() -> Result<(), String> {
@@ -94,8 +99,8 @@ pub async fn run() -> Result<(), String> {
     }
     match answer {
         Answer::Token(token) => {
-            let path = save(&token).map_err(text)?;
-            println!("Logged in. Token saved to {path}. Start BloodCord with: ./bloodcord-guard --user");
+            let path = store::save("user-token", &token).map_err(text)?;
+            println!("Logged in. Token saved to {}. Start BloodCord with: bloodcord-guard --user", path.display());
             Ok(())
         }
         Answer::TwoFactor { .. } => Err("Discord asked for the code again".into()),

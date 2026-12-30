@@ -1,0 +1,120 @@
+# Builds the app for Linux and Windows. A tag starting with "v" also publishes a release.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_VERSION: 0.0.28
+  WGPU_VERSION: v29.0.1.1
+  WGPU_SHA256: 95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: System libraries
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq clang-19 lld-19 pkg-config libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev \
+            libharfbuzz-dev libfreetype-dev libfontconfig-dev libdbus-1-dev libvulkan-dev libwebkit2gtk-4.1-dev libgtk-3-dev
+          # Blood needs Clang 19 or newer; the image's default is older.
+          sudo ln -sf /usr/bin/clang-19 /usr/local/bin/clang
+          sudo ln -sf /usr/bin/ld.lld-19 /usr/local/bin/ld.lld
+      - name: Blood
+        run: curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version "$BLOOD_VERSION"
+      - name: wgpu-native
+        run: |
+          curl -fsSL -o /tmp/wgpu.zip "https://github.com/gfx-rs/wgpu-native/releases/download/$WGPU_VERSION/wgpu-linux-x86_64-release.zip"
+          echo "$WGPU_SHA256  /tmp/wgpu.zip" | sha256sum -c -
+          unzip -q /tmp/wgpu.zip -d "$HOME/.local/wgpu-native"
+      - name: Build
+        run: BLOODCORD_RPATH='$ORIGIN' tools/build-app.sh
+      - name: Tests
+        run: |
+          cargo test --release --manifest-path guard/Cargo.toml
+          cargo test --release --manifest-path login-window/Cargo.toml
+      - name: Package
+        run: |
+          out=bloodcord-linux-x86_64
+          mkdir "$out"
+          cp bloodcord-guard bloodcord-ui bloodcord-login "$HOME/.local/wgpu-native/lib/libwgpu_native.so" "$out"/
+          cp packaging/linux.txt "$out/README.txt"
+          cp LICENSE LICENSE-MIT-* packaging/LICENSE-* assets/logo.png "$out"/
+          # Everything but the library beside it must come from the system.
+          ! ldd "$out/bloodcord-ui" | grep 'not found'
+          readelf -d "$out/bloodcord-ui" | grep -q 'ORIGIN'
+          "$out/bloodcord-guard" --bogus 2>&1 | grep -q 'unknown option'
+          tar -czf "$out.tar.gz" "$out"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: bloodcord-linux-x86_64.tar.gz
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Blood
+        shell: pwsh
+        run: |
+          Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD_VERSION/tools/install/install.ps1" -OutFile install.ps1
+          ./install.ps1 -Version $env:BLOOD_VERSION
+          "$HOME\.blood\bin" | Out-File -Append $env:GITHUB_PATH
+      - name: Build the window (Blood)
+        shell: pwsh
+        run: |
+          foreach ($f in "markdown","emoji","perms","search","highlight","highlight_words","emoji_search") { Copy-Item "blood/$f.blood" "app/$f.blood" }
+          clang --version
+          Set-Location app
+          blood build --lto thin -o ..\bloodcord-ui.exe
+      - name: Build the guard and login window (Rust)
+        shell: pwsh
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          cargo test --release --manifest-path guard/Cargo.toml
+          cargo test --release --manifest-path login-window/Cargo.toml
+          cargo build --release --manifest-path guard/Cargo.toml
+          cargo build --release --manifest-path login-window/Cargo.toml
+      - name: Package
+        shell: pwsh
+        run: |
+          $out = "bloodcord-windows-x86_64"
+          New-Item -ItemType Directory $out | Out-Null
+          Copy-Item bloodcord-ui.exe, guard/target/release/bloodcord-guard.exe, login-window/target/release/bloodcord-login.exe $out
+          Copy-Item packaging/windows.txt "$out/README.txt"
+          Copy-Item packaging/*.cmd $out
+          Copy-Item LICENSE, LICENSE-MIT-*, packaging/LICENSE-*, assets/logo.png $out
+          $said = & "$out/bloodcord-guard.exe" --bogus 2>&1 | Out-String
+          if ($said -notmatch "unknown option") { throw "the guard did not start: $said" }
+          Compress-Archive -Path $out -DestinationPath "$out.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: bloodcord-windows-x86_64.zip
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd out && sha256sum bloodcord-* > SHA256SUMS.txt)
+          gh release create "$GITHUB_REF_NAME" out/* --title "BloodCord $GITHUB_REF_NAME" --notes-file packaging/release-notes.md --prerelease

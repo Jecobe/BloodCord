@@ -4,6 +4,7 @@
 //! clients. This one does not pretend to be Discord's own app, answers no captchas
 //! and sends only what was typed.
 use crate::shape::{self, Ask};
+use crate::store;
 use futures_util::{SinkExt, StreamExt};
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION};
 use serde_json::{json, Value};
@@ -26,32 +27,17 @@ pub enum Kind {
 
 pub struct Token(Kind, HeaderValue, String);
 
-fn user_token_path() -> Result<String, std::env::VarError> {
-    std::env::var("HOME").map(|home| format!("{home}/.config/bloodcord/user-token"))
-}
-
 pub fn logged_in() -> bool {
-    user_token_path().is_ok_and(|p| std::path::Path::new(&p).exists())
+    store::exists("user-token")
 }
 
-fn forget() -> std::io::Result<()> {
-    std::fs::remove_file(user_token_path().map_err(std::io::Error::other)?)
-}
-
-/// Reads the token file, refusing one other users could read.
+/// Reads the token file for this kind of account.
 pub fn token(kind: Kind) -> Result<Token, String> {
-    use std::os::unix::fs::PermissionsExt;
-    let home = std::env::var("HOME").map_err(|_| "HOME is not set")?;
     let (file, how) = match kind {
         Kind::Bot => ("token", "put your bot token there (chmod 600)"),
-        Kind::User => ("user-token", "run ./bloodcord-guard --browser"),
+        Kind::User => ("user-token", "run bloodcord-guard --browser"),
     };
-    let path = format!("{home}/.config/bloodcord/{file}");
-    let meta = std::fs::metadata(&path).map_err(|_| format!("no {path}: {how}"))?;
-    if meta.permissions().mode() & 0o077 != 0 {
-        return Err(format!("{path} is readable by others; run: chmod 600 {path}"));
-    }
-    let token = std::fs::read_to_string(&path).map_err(|e| e.to_string())?.trim().to_string();
+    let token = store::load(file, how)?;
     let value = match kind {
         Kind::Bot => format!("Bot {token}"),
         Kind::User => token.clone(),
@@ -233,7 +219,7 @@ async fn connection(token: &Token, rest: &Rest, session: &mut Session, asks: &mu
                         beat = tokio::time::interval(Duration::from_millis(ms));
                         beat.tick().await;
                         let mut identify = json!({"op": 2, "d": {"token": token.2,
-                            "properties": {"os": "linux", "browser": "BloodCord", "device": "BloodCord"}}});
+                            "properties": {"os": std::env::consts::OS, "browser": "BloodCord", "device": "BloodCord"}}});
                         if token.0 == Kind::Bot {
                             identify["d"]["intents"] = INTENTS.into();
                         }
@@ -292,7 +278,7 @@ pub async fn run(token: Token, ui: Sender<String>, mut asks: Receiver<String>) {
                 match rest.check().await {
                     Ok(()) => eprintln!("guard: check: the web API accepts this token, so the gateway connection is at fault"),
                     // A dead token is useless; drop it so the next start asks for a new login.
-                    Err(e) if e.starts_with("401") && token.0 == Kind::User && forget().is_ok() => {
+                    Err(e) if e.starts_with("401") && token.0 == Kind::User && store::remove("user-token").is_ok() => {
                         session.status("That login no longer works and was removed. Check the account's email, then start again").await;
                     }
                     Err(e) => eprintln!("guard: check: the web API refuses it too ({e})"),

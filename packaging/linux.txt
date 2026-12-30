@@ -1,0 +1,12 @@
+BloodCord for Linux (x86-64, needs a CPU with AVX2: most made since 2014)
+
+  ./bloodcord-guard           offline demo, no account
+  ./bloodcord-guard --user    user account (read the warning below)
+  ./bloodcord-guard --bot     bot account
+
+Keep all the files together in one folder.
+Needs from your system: a Vulkan driver, Wayland or X11, HarfBuzz, FreeType,
+Fontconfig, GTK 3 and WebKitGTK 4.1.
+
+WARNING: Discord forbids unofficial clients and can permanently ban the account.
+Use a spare you can afford to lose. More: https://github.com/Jecobe/BloodCord

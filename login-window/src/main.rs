@@ -1,13 +1,15 @@
 //! Shows discord.com's login page and saves the token once you are logged in.
 //! You type your password into Discord's page; this program never reads it.
 //! The browser keeps nothing on disk, and closing it does not log you out.
-use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
-use tao::platform::unix::WindowExtUnix;
 use tao::window::WindowBuilder;
-use wry::{WebViewBuilder, WebViewBuilderExtUnix};
+use wry::WebViewBuilder;
+
+// The guard's own file code, so both write the token the same way.
+#[path = "../../guard/src/store.rs"]
+#[allow(dead_code)]
+mod store;
 
 // Discord, and the captcha checks it may show.
 const HOSTS: [&str; 3] = ["discord.com", "hcaptcha.com", "challenges.cloudflare.com"];
@@ -25,14 +27,6 @@ fn looks_like_token(t: &str) -> bool {
     (20..=200).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
-fn save(token: &str) -> std::io::Result<()> {
-    let dir = format!("{}/.config/bloodcord", std::env::var("HOME").map_err(std::io::Error::other)?);
-    std::fs::create_dir_all(&dir)?;
-    let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(format!("{dir}/user-token"))?;
-    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    writeln!(file, "{token}")
-}
-
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // WebKit's faster drawing path crashes or stays blank with some NVIDIA drivers.
     std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
@@ -42,7 +36,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_inner_size(tao::dpi::LogicalSize::new(900.0, 720.0))
         .build(&events)?;
     let got = events.create_proxy();
-    let _view = WebViewBuilder::new()
+    let builder = WebViewBuilder::new()
         .with_url("https://discord.com/login")
         .with_incognito(true)
         .with_initialization_script(include_str!("capture.js"))
@@ -53,14 +47,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         })
         .with_navigation_handler(|url| allowed(&url))
-        .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
-        .build_gtk(window.default_vbox().ok_or("no window contents")?)?;
+        .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny);
+    #[cfg(target_os = "linux")]
+    let _view = {
+        use tao::platform::unix::WindowExtUnix;
+        use wry::WebViewBuilderExtUnix;
+        builder.build_gtk(window.default_vbox().ok_or("no window contents")?)?
+    };
+    #[cfg(not(target_os = "linux"))]
+    let _view = builder.build(&window)?;
 
     events.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
         match event {
-            Event::UserEvent(token) => match save(&token) {
-                Ok(()) => *flow = ControlFlow::Exit,
+            Event::UserEvent(token) => match store::save("user-token", &token) {
+                Ok(_) => *flow = ControlFlow::Exit,
                 Err(e) => {
                     eprintln!("login: could not save the token: {e}");
                     *flow = ControlFlow::ExitWithCode(1);
