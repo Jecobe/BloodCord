@@ -4,7 +4,7 @@
 
 The CPU-heavy core of [RustCord](https://github.com/VRonGitHub/RustCord), a native Discord client, ported from Rust to [Blood](https://github.com/anomalyco/blood) to see how much faster it gets.
 
-**BloodCord is not a Discord client yet.** It has two parts: a [desktop app](#the-app) written in Blood with a small Rust guard, and a benchmark of eight pieces of logic. It is not affiliated with Discord or RustCord.
+It has two parts: a [desktop app](#the-app), an early chat window written in Blood with a small Rust guard, and a benchmark of eight pieces of logic. It is not affiliated with Discord or RustCord.
 
 ## Download
 
@@ -32,11 +32,13 @@ tools/build-app.sh
 
 **Bot setup:** create an application at <https://discord.com/developers/applications>, turn on *Message Content Intent* under Bot, and invite it with View Channels, Send Messages and Read Message History. Put its token in `~/.config/bloodcord/token` and `chmod 600` that file.
 
-**User accounts:** Discord forbids unofficial clients and **can permanently ban the account**. Use a spare you can afford to lose. BloodCord does not pretend to be Discord's app, does not answer captchas and sends only what you type. The first `--user` run opens a window with Discord's own login page, so captchas, two-factor and QR login work there and BloodCord never sees the password. Once you are in, the page's token is saved to `~/.config/bloodcord/user-token` and the window closes. `--browser` logs in again. `--login` (email and password in the terminal) and `tools/save-token.sh` (paste a token) are fallbacks. The token gives full access to the account, so never paste it anywhere else.
+**User accounts do not work at the moment.** Three logins were tried and Discord refused each one, two of them just after they had connected. The cause is not proven; the likely one is that Discord turns away unofficial clients. Use the demo or a bot.
+
+Discord forbids unofficial clients and **can permanently ban the account**. Use a spare you can afford to lose. BloodCord does not pretend to be Discord's app, does not answer captchas and sends only what you type. The first `--user` run opens a window with Discord's own login page, so captchas, two-factor and QR login work there and BloodCord never sees the password. Once you are in, the page's token is saved to `~/.config/bloodcord/user-token` and the window closes. `--browser` logs in again. `--login` (email and password in the terminal) and `tools/save-token.sh` (paste a token) are fallbacks. The token gives full access to the account, so never paste it anywhere else.
 
 **Needs (Linux only):** Blood 0.0.28, Rust, Clang, [wgpu-native v29](https://github.com/gfx-rs/wgpu-native/releases) unpacked in `~/.local/wgpu-native`, and the development packages for Wayland, XCB, xkbcommon, FreeType, HarfBuzz, Fontconfig and WebKitGTK 4.1. Emoji need the Segoe UI Emoji font and show as boxes without it, because Blood's text engine draws no colour fonts.
 
-**Limits:** the one user login tried so far ended with Discord refusing the token (401), cause unknown; the bot login has never been run. Chinese, Japanese and other scripts missing from DejaVu Sans show as boxes. No threads, edits, deletions, reactions, images or voice; bots have no direct messages; most channel changes show after a restart; in very large servers new messages may only appear when you reopen the channel.
+**Limits:** user accounts are refused (see above); the bot login has never been run. Chinese, Japanese and other scripts missing from DejaVu Sans show as boxes. No threads, edits, deletions, reactions, images or voice; bots have no direct messages; most channel changes show after a restart; in very large servers new messages may only appear when you reopen the channel.
 
 ## Results
 
@@ -87,7 +89,7 @@ cd blood && blood test    # the Blood unit tests
 
 ## Not ported yet
 
-The rest of RustCord may follow: the gateway connection, the full data model and store, the HTTP API, the interface, and voice and video. One known gap for the gateway: Discord compresses it as a zlib stream, and Blood 0.0.28's standard library has no streaming zlib decompression. Blood is also pre-alpha, and its TLS is unaudited.
+The app's connection to Discord is in the Rust guard, not in Blood. The rest of RustCord may follow: its full data model and store, the rest of its interface, and voice and video. One known gap for doing the connection in Blood: Discord compresses it as a zlib stream, and Blood 0.0.28's standard library has no streaming zlib decompression. Blood is also pre-alpha, and its TLS is unaudited.
 
 ## License
 

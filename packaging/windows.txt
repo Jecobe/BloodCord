@@ -1,7 +1,7 @@
 BloodCord for Windows (x86-64, needs a CPU with AVX2: most made since 2014)
 
   Demo.cmd       offline demo, no account
-  Account.cmd    user account (read the warning below)
+  Account.cmd    user account: Discord refuses these at the moment
 
 Keep all the files together in one folder. The login window uses the WebView2
 runtime that comes with Windows 10 and 11.

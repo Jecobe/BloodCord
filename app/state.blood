@@ -227,6 +227,10 @@ fn take(mut s: State, e: Envelope) needs { std.sys.Stdio } fails { std.json.Bad 
             let first = s.messages[0].id.clone()
             s.messages.retain { m => m.id != first }
         }
+    } else if e.t == "UNSENT" {
+        // The guard could not send this: put it back unless something new was typed.
+        let back = std.json.decode<NameIn>(text)?
+        if back.id == s.channel && s.draft.is_empty() { s.draft = back.name.clone() }
     } else if e.t == "STATUS" {
         s.status = e.d.as_str() ?? ""
     }

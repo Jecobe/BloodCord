@@ -24,8 +24,14 @@ pub fn on(inbox: std.sync.Channel<str>, mut s: State, move msg: Msg, mut cmds: u
         .Draft(text) => s.draft = move text
         .Send => {
             let text = owned(s.draft, 0, s.draft.len())
-            if !text.trim().is_empty() {
+            let length: u64 = 0
+            for _ in text.trim().chars() { length += 1 }
+            if length > 2000 {
+                s.status = "Too long: $length of 2000 characters"
+            } else if length > 0 {
                 ask("send", s.channel, text.trim())
+                // The last message's trouble is over; the guard says so if this one fails too.
+                if s.status.starts_with("Too long") || s.status.starts_with("Not sent") { s.status = "" }
                 s.draft = ""
                 s.back = 0
             }

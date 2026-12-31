@@ -1,7 +1,7 @@
 BloodCord for Linux (x86-64, needs a CPU with AVX2: most made since 2014)
 
   ./bloodcord-guard           offline demo, no account
-  ./bloodcord-guard --user    user account (read the warning below)
+  ./bloodcord-guard --user    user account: Discord refuses these at the moment
   ./bloodcord-guard --bot     bot account
 
 Keep all the files together in one folder.

@@ -18,6 +18,7 @@ const API: &str = "https://discord.com/api/v10";
 const GATEWAY: &str = "wss://gateway.discord.gg/?v=10&encoding=json";
 // Guilds, guild messages, message content.
 const INTENTS: u64 = 1 | 1 << 9 | 1 << 15;
+const REJECTED: &str = "Discord rejected the token";
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
@@ -98,7 +99,7 @@ async fn why(r: reqwest::Response) -> String {
         return "Discord asked for a captcha, which BloodCord does not answer".into();
     }
     match status.as_u16() {
-        401 => "Discord rejected the token".into(),
+        401 => REJECTED.into(),
         403 => "no access to that channel".into(),
         429 => "Discord says slow down".into(),
         _ => body["message"].as_str().map(String::from).unwrap_or_else(|| status.to_string()),
@@ -112,12 +113,54 @@ struct Session {
     known: HashSet<String>,
     dms: Vec<Value>,
     users: Value,
+    /// The channel the window shows, loaded again after a reconnect.
+    open: String,
 }
 
 impl Session {
     async fn status(&self, text: &str) {
         eprintln!("guard: {text}");
         let _ = self.ui.send(shape::line("STATUS", json!(text))).await;
+    }
+
+    /// Hands the text back, so it is not lost.
+    async fn unsent(&self, channel: &str, content: &str, why: &str) {
+        self.status(&format!("Not sent: {why}")).await;
+        let _ = self.ui.send(shape::line("UNSENT", json!({"id": channel, "name": content}))).await;
+    }
+
+    /// Loads the open channel. A rejected token ends the connection.
+    async fn load(&self, rest: &Rest) -> Option<End> {
+        match rest.history(&self.open).await {
+            Ok(messages) => {
+                let _ = self.ui.send(shape::line("HISTORY", json!({"channel_id": self.open, "messages": messages}))).await;
+            }
+            Err(e) if e == REJECTED => return Some(End::Fatal(e)),
+            Err(e) => self.status(&format!("Could not load messages: {e}")).await,
+        }
+        None
+    }
+
+    /// Answers the window while there is no connection. True when it quits, false once `wait` is over.
+    async fn offline(&mut self, asks: &mut Receiver<String>, wait: Option<Duration>) -> bool {
+        let over = async {
+            match wait {
+                Some(d) => tokio::time::sleep(d).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::pin!(over);
+        loop {
+            tokio::select! {
+                _ = &mut over => return false,
+                line = asks.recv() => match line.map(|l| shape::ask(&l, &self.known)) {
+                    None | Some(Some(Ask::Quit)) => return true,
+                    Some(Some(Ask::Open(channel))) => self.open = channel,
+                    Some(Some(Ask::Send(channel, content))) => self.unsent(&channel, &content, "not connected").await,
+                    Some(None) => eprintln!("guard: refused a request from the window"),
+                }
+            }
+        }
     }
 
     async fn guild(&mut self, g: Value) {
@@ -197,7 +240,7 @@ async fn connection(token: &Token, rest: &Rest, session: &mut Session, asks: &mu
                     Some(Ok(Message::Close(frame))) => {
                         let code = frame.map(|f| u16::from(f.code)).unwrap_or(0);
                         return match code {
-                            4004 => End::Fatal("Discord rejected the token: restart with --browser".into()),
+                            4004 => End::Fatal(REJECTED.into()),
                             4014 => End::Fatal("Turn on Message Content Intent for your bot, then restart".into()),
                             4010..=4013 => End::Fatal(format!("Discord refused the connection ({code})")),
                             _ => End::Retry,
@@ -209,7 +252,14 @@ async fn connection(token: &Token, rest: &Rest, session: &mut Session, asks: &mu
                 let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
                 if !v["s"].is_null() { seq = v["s"].clone(); }
                 match v["op"].as_u64() {
-                    Some(0) => session.dispatch(v["t"].as_str().unwrap_or(""), &v["d"]).await,
+                    Some(0) => {
+                        let event = v["t"].as_str().unwrap_or("");
+                        session.dispatch(event, &v["d"]).await;
+                        // Messages sent while the connection was down.
+                        if event == "READY" && !session.open.is_empty() {
+                            if let Some(end) = session.load(rest).await { return end; }
+                        }
+                    }
                     Some(1) => {
                         if socket.send(Message::text(json!({"op": 1, "d": seq}).to_string())).await.is_err() { return End::Retry; }
                     }
@@ -237,23 +287,20 @@ async fn connection(token: &Token, rest: &Rest, session: &mut Session, asks: &mu
                         // Flicking through channels must not turn into a burst of requests.
                         tokio::time::sleep(Duration::from_millis(500).saturating_sub(last_load.elapsed())).await;
                         last_load = Instant::now();
-                        match rest.history(&channel).await {
-                            Ok(messages) => {
-                                let _ = session.ui.send(shape::line("HISTORY", json!({"channel_id": channel, "messages": messages}))).await;
-                            }
-                            Err(e) => session.status(&format!("Could not load messages: {e}")).await,
-                        }
+                        session.open = channel;
+                        if let Some(end) = session.load(rest).await { return end; }
                     }
                     Some(Ask::Send(channel, content)) => {
-                        if last_send.elapsed() < Duration::from_secs(1) {
-                            session.status("Slow down: one message a second").await;
-                        } else {
-                            last_send = Instant::now();
-                            match rest.send(&channel, &content).await {
-                                Ok(sent) => {
-                                    let _ = session.ui.send(shape::line("MESSAGE", sent)).await;
-                                }
-                                Err(e) => session.status(&format!("Not sent: {e}")).await,
+                        // At most one message a second.
+                        tokio::time::sleep(Duration::from_secs(1).saturating_sub(last_send.elapsed())).await;
+                        last_send = Instant::now();
+                        match rest.send(&channel, &content).await {
+                            Ok(sent) => {
+                                let _ = session.ui.send(shape::line("MESSAGE", sent)).await;
+                            }
+                            Err(e) => {
+                                session.unsent(&channel, &content, &e).await;
+                                if e == REJECTED { return End::Fatal(e); }
                             }
                         }
                     }
@@ -266,8 +313,8 @@ async fn connection(token: &Token, rest: &Rest, session: &mut Session, asks: &mu
 
 pub async fn run(token: Token, ui: Sender<String>, mut asks: Receiver<String>) {
     let rest = Rest::new(&token);
-    let mut session = Session { kind: token.0, ui, me: String::new(), known: HashSet::new(), dms: Vec::new(), users: Value::Null };
-    let mut wait = 5;
+    let mut session = Session { kind: token.0, ui, me: String::new(), known: HashSet::new(), dms: Vec::new(), users: Value::Null, open: String::new() };
+    let mut wait = 0;
     loop {
         session.status("Connecting to Discord").await;
         let started = Instant::now();
@@ -279,20 +326,18 @@ pub async fn run(token: Token, ui: Sender<String>, mut asks: Receiver<String>) {
                     Ok(()) => eprintln!("guard: check: the web API accepts this token, so the gateway connection is at fault"),
                     // A dead token is useless; drop it so the next start asks for a new login.
                     Err(e) if e.starts_with("401") && token.0 == Kind::User && store::remove("user-token").is_ok() => {
-                        session.status("That login no longer works and was removed. Check the account's email, then start again").await;
+                        session.status("Discord refused this login, so it was removed. Check the account's email").await;
                     }
                     Err(e) => eprintln!("guard: check: the web API refuses it too ({e})"),
                 }
-                while let Some(line) = asks.recv().await {
-                    if shape::ask(&line, &session.known) == Some(Ask::Quit) { return }
-                }
+                session.offline(&mut asks, None).await;
                 return;
             }
             End::Retry => {
                 // Back off, so a broken connection cannot hammer Discord.
-                wait = if started.elapsed() > Duration::from_secs(60) { 5 } else { (wait * 2).min(300) };
+                wait = if started.elapsed() > Duration::from_secs(60) { 5 } else { (wait * 2).clamp(5, 300) };
                 session.status(&format!("Disconnected, retrying in {wait}s")).await;
-                tokio::time::sleep(Duration::from_secs(wait)).await;
+                if session.offline(&mut asks, Some(Duration::from_secs(wait))).await { return; }
             }
         }
     }
@@ -305,7 +350,7 @@ mod tests {
     #[tokio::test]
     async fn an_account_ready_reaches_the_window() {
         let (ui, mut out) = tokio::sync::mpsc::channel(16);
-        let mut session = Session { kind: Kind::User, ui, me: String::new(), known: HashSet::new(), dms: Vec::new(), users: Value::Null };
+        let mut session = Session { kind: Kind::User, ui, me: String::new(), known: HashSet::new(), dms: Vec::new(), users: Value::Null, open: String::new() };
         let ready = json!({"user": {"id": "7", "username": "spare", "email": "secret"}, "analytics_token": "secret",
             "private_channels": [{"id": "20", "type": 1, "recipients": [{"username": "b"}]}],
             "guilds": [{"id": "5", "name": "Lab", "channels": [{"id": "30", "type": 0, "name": "general"}]}]});
@@ -320,5 +365,22 @@ mod tests {
             assert!(lines.contains(part), "{part}");
         }
         assert!(session.known.contains("20") && session.known.contains("30"));
+    }
+
+    #[tokio::test]
+    async fn offline_hands_text_back_and_quits_at_once() {
+        let (ui, mut out) = tokio::sync::mpsc::channel(16);
+        let (tell, mut asks) = tokio::sync::mpsc::channel(16);
+        let known = ["42".to_string()].into();
+        let mut session = Session { kind: Kind::Bot, ui, me: String::new(), known, dms: Vec::new(), users: Value::Null, open: String::new() };
+        assert!(!session.offline(&mut asks, Some(Duration::from_millis(10))).await);
+        for line in [r#"{"op":"open","channel_id":"42"}"#, r#"{"op":"send","channel_id":"42","content":"keep me"}"#, r#"{"op":"quit"}"#] {
+            tell.send(line.into()).await.unwrap();
+        }
+        let quit = session.offline(&mut asks, Some(Duration::from_secs(300)));
+        assert!(tokio::time::timeout(Duration::from_secs(2), quit).await.expect("quits at once"));
+        assert_eq!(session.open, "42");
+        assert!(out.recv().await.unwrap().contains("not connected"));
+        assert!(out.recv().await.unwrap().contains("keep me"));
     }
 }
